@@ -110,7 +110,7 @@ export class TimedTradeService {
   private instrument(instrumentId: string): InstrumentInfo {
     const inst = this.engine.getInstrument(instrumentId);
     if (!inst) throw notFound("Instrument");
-    if (!inst.enabled || !inst.tradable) throw invalidOrder(`${inst.symbol} is not tradable`);
+    if (!inst.enabled) throw invalidOrder(`${inst.symbol} is currently disabled`);
     if (inst.halted) throw invalidOrder(`${inst.symbol} is temporarily halted`);
     return inst;
   }
@@ -127,21 +127,26 @@ export class TimedTradeService {
     if (!q) throw invalidOrder("No live quote available");
 
     const stake = money(dec(input.stake));
-    if (stake.lt(10)) throw invalidOrder("Minimum timer trade stake is ₹10.00");
+    if (stake.lt(100)) throw invalidOrder("Minimum timer trade stake is ₹100.00");
 
     const dto = await withTx(async (tx) => {
       await lockUser(tx, userId);
+      const userRow = await tx.user.findUnique({ where: { id: userId }, select: { blockedSegments: true } });
+      if (userRow?.blockedSegments.includes(inst.segment)) {
+        throw new AppError(403, "FORBIDDEN", `Trading in ${inst.segment} is turned off via your Kill Switch`);
+      }
 
-      const [account, positions, pendingOrders, activeTimed] = await Promise.all([
+      const [account, positions, pendingOrders, activeTimed, openStrategies] = await Promise.all([
         tx.account.findUnique({ where: { userId } }),
         tx.position.findMany({ where: { userId, netQuantity: { not: 0 } } }),
         tx.order.findMany({ where: { userId, status: { in: ["OPEN", "TRIGGER_PENDING"] } } }),
         tx.timedTrade.aggregate({ where: { userId, status: "ACTIVE" }, _sum: { stake: true } }),
+        tx.optionStrategy.aggregate({ where: { userId, status: "OPEN" }, _sum: { marginRequired: true } }),
       ]);
       if (!account) throw notFound("Account");
 
       const blockedOrders = pendingOrders.reduce((acc, o) => acc.plus(dec(o.blockedMargin)), ZERO);
-      const blockedTimed = dec(activeTimed._sum.stake ?? 0);
+      const blockedTimed = dec(activeTimed._sum.stake ?? 0).plus(dec(openStrategies._sum.marginRequired ?? 0));
       const funds = computeFunds({
         cashBalance: account.cashBalance,
         openingBalance: account.openingBalance,
@@ -249,7 +254,13 @@ export class TimedTradeService {
     const dto = timedTradeDto(updated, this.engine.getInstrument(updated.instrumentId));
     events.adminTimed({ action: "outcome_updated", timedTrade: dto });
     if (updated.expiresAt.getTime() <= Date.now() && (normalized === "WIN" || normalized === "LOSS")) {
-      void this.settleExpired();
+      const settled = await this.settleById(timedTradeId, {
+        forceOutcome: normalized,
+        actorId,
+        reason: input.reason,
+        requestId,
+      });
+      if (settled) return settled;
     }
     return dto;
   }

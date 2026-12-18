@@ -14,7 +14,10 @@ export type UserEventType =
   | "alert.updated"
   | "watchlists.changed"
   | "chat.message"
-  | "timed.updated";
+  | "timed.updated"
+  | "gtt.updated"
+  | "strategy.updated"
+  | "guards.changed";
 
 export interface UserEvent {
   userId: string;
@@ -39,6 +42,9 @@ class DomainEvents extends EventEmitter {
   }
   adminTimed(data: unknown): void {
     this.emit("admin-timed", data);
+  }
+  adminOtp(data: unknown): void {
+    this.emit("admin-otp", data);
   }
   marketStatus(data: unknown): void {
     this.emit("market-status", data);

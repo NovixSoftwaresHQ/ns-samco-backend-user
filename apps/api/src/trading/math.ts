@@ -58,6 +58,7 @@ export interface MarginRates {
 
 export function marginBps(product: ProductType, rates: MarginRates): number {
   if (product === "CNC") return 10000;
+  if (product === "MTF") return 2500; // 25% margin (75% funded delivery)
   if (product === "MIS") return rates.marginIntradayBps;
   return rates.marginCarryBps;
 }

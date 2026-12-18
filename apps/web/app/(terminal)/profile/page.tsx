@@ -66,7 +66,7 @@ export default function ProfilePage() {
             </div>
             <div>
               <dt className="text-xs text-muted">Account type</dt>
-              <dd className="font-medium">Paper trading (virtual)</dd>
+              <dd className="font-medium">Samco Trading</dd>
             </div>
             <div>
               <dt className="text-xs text-muted">Member since</dt>
@@ -117,7 +117,7 @@ export default function ProfilePage() {
 
         <Card title="About this platform">
           <div className="space-y-2 px-5 py-4 text-muted">
-            <p>Aurum is a paper-trading simulator. All balances are virtual and all prices come from a market-wide simulator that is identical for every user. Nothing here is investment advice, and no order reaches a real exchange.</p>
+            <p>Samco is a multi-asset trading platform for Gold, Currencies, Indices and Equities.</p>
             <p>Charts use TradingView Lightweight Charts™.</p>
           </div>
           <div className="border-t border-line px-5 py-3">

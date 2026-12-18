@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAccount } from "@/components/providers/AccountProvider";
 import { useToast } from "@/components/providers/ToastProvider";
+import { useSupportChat } from "@/components/terminal/SupportChatModal";
 import { api, errorMessage } from "@/lib/api";
 import { fmt, fmtTime } from "@/lib/format";
 import { useQuote } from "@/lib/quotes-store";
@@ -99,6 +100,7 @@ export function TimedCountdownBar({ trade, nowMs }: { trade: TimedTrade; nowMs: 
 export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
   const account = useAccount();
   const toast = useToast();
+  const { openChat } = useSupportChat();
   const quote = useQuote(instrument.id);
   const [durationSec, setDurationSec] = useState<number>(60);
   const [stake, setStake] = useState<string>("500");
@@ -116,8 +118,8 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
   const potentialProfit = Number.isFinite(stakeNum) && stakeNum > 0 ? stakeNum * 0.85 : 0;
 
   async function submit(side: "BUY" | "SELL") {
-    if (!Number.isFinite(stakeNum) || stakeNum < 10) {
-      toast({ tone: "error", title: "Invalid stake", body: "Enter at least ₹10.00 in coins." });
+    if (!Number.isFinite(stakeNum) || stakeNum < 100) {
+      toast({ tone: "error", title: "Minimum stake ₹100", body: "Enter at least ₹100.00 to place a timer trade." });
       return;
     }
     setBusySide(side);
@@ -148,14 +150,30 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
     <div className="space-y-3 rounded-[var(--radius-card)] border border-line bg-panel p-4 shadow-[var(--shadow-card)]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-[14px] font-semibold text-text">Timer Trade · Up / Down</h2>
+          <h2 className="text-[14px] font-semibold text-text">Timer Trade · {instrument.symbol}</h2>
           <p className="text-[11px] text-muted">
-            Pick duration and stake. Win pays <strong className="num text-up">+85%</strong> profit automatically at expiry.
+            Enter any amount &amp; pick duration. Win pays <strong className="num text-up">+85%</strong> profit automatically at expiry.
           </p>
         </div>
-        <div className="num text-right text-xs">
-          <span className="text-muted">Available coins </span>
-          <strong className="font-semibold text-text">₹{fmt(account.funds?.availableMargin ?? 0)}</strong>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="num text-right">
+            <span className="text-muted">Available </span>
+            <strong className="font-semibold text-text">₹{fmt(account.funds?.availableMargin ?? 0)}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => openChat("deposit")}
+            className="rounded-full bg-up px-2.5 py-1 text-[11px] font-semibold text-white transition hover:brightness-110"
+          >
+            + Deposit
+          </button>
+          <button
+            type="button"
+            onClick={() => openChat("withdraw")}
+            className="rounded-full border border-line bg-pill-idle px-2.5 py-1 text-[11px] font-semibold text-text transition hover:bg-hover"
+          >
+            Withdraw
+          </button>
         </div>
       </div>
 
@@ -203,12 +221,13 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
             ))}
             <input
               type="number"
-              min={10}
-              step="10"
+              min={100}
+              step="any"
               value={stake}
               onChange={(e) => setStake(e.target.value)}
+              placeholder="Min ₹100"
               aria-label="Custom stake amount"
-              className="num h-8 w-24 rounded-full border border-line bg-pill-idle px-3 text-xs font-semibold text-text focus:border-brand focus:bg-panel focus:outline-none"
+              className="num h-8 w-28 rounded-full border border-line bg-pill-idle px-3 text-xs font-semibold text-text outline-none transition focus:border-brand-2 focus:bg-panel"
             />
           </div>
         </div>
@@ -247,10 +266,10 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
       )}
 
       {/* Buy (Up) / Sell (Down) Action Buttons */}
-      <div className="grid grid-cols-2 gap-3 pt-1">
+      <div className="sticky bottom-0 z-10 grid grid-cols-2 gap-3 bg-panel/95 pt-1 backdrop-blur-xs">
         <button
           type="button"
-          disabled={!instrument.tradable || busySide !== null || !quote}
+          disabled={!instrument.enabled || instrument.halted || busySide !== null || !quote}
           onClick={() => void submit("SELL")}
           className="rounded-full bg-sell py-3 text-[14px] font-semibold text-white shadow-[var(--shadow-card)] transition hover:brightness-110 disabled:opacity-50"
         >
@@ -258,7 +277,7 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
         </button>
         <button
           type="button"
-          disabled={!instrument.tradable || busySide !== null || !quote}
+          disabled={!instrument.enabled || instrument.halted || busySide !== null || !quote}
           onClick={() => void submit("BUY")}
           className="rounded-full bg-buy py-3 text-[14px] font-semibold text-white shadow-[var(--shadow-card)] transition hover:brightness-110 disabled:opacity-50"
         >

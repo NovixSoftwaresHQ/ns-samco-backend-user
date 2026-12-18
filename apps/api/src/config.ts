@@ -27,9 +27,15 @@ if (!parsed.success) {
   process.exit(1);
 }
 
+const webOrigin = new URL(parsed.data.WEB_ORIGIN).origin;
+const devOrigins =
+  parsed.data.NODE_ENV === "production"
+    ? []
+    : ["http://localhost:3000", "http://127.0.0.1:3000", "http://localhost:5173", "http://127.0.0.1:5173"];
+
 export const config = {
   ...parsed.data,
-  allowedOrigins: [new URL(parsed.data.WEB_ORIGIN).origin],
+  allowedOrigins: Array.from(new Set([webOrigin, ...devOrigins])),
   sessionCookieName: "aurum_session",
 };
 

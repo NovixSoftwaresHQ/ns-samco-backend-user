@@ -109,6 +109,16 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     if (live.syncEpoch > 0) void refresh();
   }, [live.syncEpoch, refresh]);
 
+  const hasActiveTimers = useMemo(() => timedTrades.some((t) => t.status === "ACTIVE"), [timedTrades]);
+
+  useEffect(() => {
+    if (!hasActiveTimers) return;
+    const id = setInterval(() => {
+      void refresh(["timed", "funds"]);
+    }, 2000);
+    return () => clearInterval(id);
+  }, [hasActiveTimers, refresh]);
+
   useEffect(() => {
     const offs = [
       live.on("order.updated", (o: Order) => {
@@ -143,13 +153,23 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         schedule(["funds"]);
       }),
       live.on("positions.changed", () => schedule(["positions", "holdings", "funds"])),
-      live.on("funds.changed", () => schedule(["funds"])),
+      live.on("funds.changed", () => schedule(["funds", "timed"])),
       live.on("watchlists.changed", () => schedule(["watchlists"])),
       live.on("notification.created", (n: Notification) => {
         setNotifications((list) => (list.some((x) => x.id === n.id) ? list : [n, ...list].slice(0, 30)));
         setUnread((u) => u + 1);
-        if (n.kind === "ALERT_TRIGGERED" || n.kind === "ORDER_TRIGGERED" || n.kind === "SUPPORT_REPLY") toast({ tone: "info", title: n.title, body: n.body });
-        else if ((n.kind === "ORDER_EXECUTED" || n.kind === "ORDER_REJECTED") && !wasJustSubmitted(n.body)) toast({ tone: n.kind === "ORDER_REJECTED" ? "error" : "success", title: STATUS_TITLE[n.kind === "ORDER_EXECUTED" ? "COMPLETE" : "REJECTED"]!, body: n.body });
+        if (
+          n.kind === "ALERT_TRIGGERED" ||
+          n.kind === "ORDER_TRIGGERED" ||
+          n.kind === "SUPPORT_REPLY" ||
+          n.kind === "GTT_TRIGGERED" ||
+          n.kind === "PNL_GUARD_SQUAREOFF" ||
+          n.kind === "STRATEGY_EXECUTED"
+        ) {
+          toast({ tone: "info", title: n.title, body: n.body });
+        } else if ((n.kind === "ORDER_EXECUTED" || n.kind === "ORDER_REJECTED") && !wasJustSubmitted(n.body)) {
+          toast({ tone: n.kind === "ORDER_REJECTED" ? "error" : "success", title: STATUS_TITLE[n.kind === "ORDER_EXECUTED" ? "COMPLETE" : "REJECTED"]!, body: n.body });
+        }
       }),
       live.on("chat.message", (payload: { thread?: SupportThread }) => {
         if (payload?.thread) setUnreadChat(payload.thread.unreadByUser);

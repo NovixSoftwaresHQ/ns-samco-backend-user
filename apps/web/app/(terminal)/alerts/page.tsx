@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useLive } from "@/components/providers/LiveProvider";
+import { useSession } from "@/components/providers/SessionProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { AlertDialog } from "@/components/terminal/AlertDialog";
 import { Card, Empty, Spinner, SplitCanvasHeader } from "@/components/ui/Empty";
 import { api, errorMessage } from "@/lib/api";
 import { fmt, fmtDateTime } from "@/lib/format";
 import { useQuote } from "@/lib/quotes-store";
-import type { Instrument, PriceAlert } from "@/lib/types";
+import type { Instrument, PriceAlert, Segment } from "@/lib/types";
 
 function Distance({ alert, inst }: { alert: PriceAlert; inst?: Instrument }) {
   const q = useQuote(alert.instrumentId);
@@ -23,16 +24,83 @@ function Distance({ alert, inst }: { alert: PriceAlert; inst?: Instrument }) {
 
 export default function AlertsPage() {
   const live = useLive();
+  const { user, setUser } = useSession();
   const toast = useToast();
   const [alerts, setAlerts] = useState<PriceAlert[] | null>(null);
   const [symbol, setSymbol] = useState("GOLD");
   const [creating, setCreating] = useState<Instrument | null>(null);
+  const [blockedSegments, setBlockedSegments] = useState<Segment[]>(user.blockedSegments ?? []);
+  const [pnlEnabled, setPnlEnabled] = useState(Boolean(user.pnlGuardEnabled));
+  const [pnlProfit, setPnlProfit] = useState(user.pnlGuardProfit ?? "");
+  const [pnlLoss, setPnlLoss] = useState(user.pnlGuardLoss ?? "");
+  const [savingGuard, setSavingGuard] = useState(false);
+
+  const loadGuards = useCallback(async () => {
+    try {
+      const g = await api<{
+        blockedSegments: Segment[];
+        pnlGuardEnabled: boolean;
+        pnlGuardProfit: string | null;
+        pnlGuardLoss: string | null;
+      }>("/guards");
+      setBlockedSegments(g.blockedSegments);
+      setPnlEnabled(g.pnlGuardEnabled);
+      setPnlProfit(g.pnlGuardProfit ?? "");
+      setPnlLoss(g.pnlGuardLoss ?? "");
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const load = useCallback(() => api<{ items: PriceAlert[] }>("/alerts").then((r) => setAlerts(r.items)), []);
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadGuards();
+  }, [load, loadGuards]);
   useEffect(() => live.on("alert.updated", () => void load()), [live, load]);
+  useEffect(() => live.on("guards.changed", () => void loadGuards()), [live, loadGuards]);
+
+  async function toggleSegment(seg: Segment) {
+    const next = blockedSegments.includes(seg) ? blockedSegments.filter((s) => s !== seg) : [...blockedSegments, seg];
+    setBlockedSegments(next);
+    try {
+      const r = await api<{ blockedSegments: Segment[] }>("/guards/kill-switch", {
+        method: "PUT",
+        body: { blockedSegments: next },
+      });
+      setUser({ ...user, blockedSegments: r.blockedSegments });
+      toast({
+        tone: "info",
+        title: `${seg} ${r.blockedSegments.includes(seg) ? "Kill Switch ON (Blocked)" : "Trading Enabled"}`,
+      });
+    } catch (err) {
+      toast({ tone: "error", title: "Could not update Kill Switch", body: errorMessage(err) });
+      void loadGuards();
+    }
+  }
+
+  async function savePnlGuard(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingGuard(true);
+    try {
+      const r = await api<{ pnlGuardEnabled: boolean; pnlGuardProfit: string | null; pnlGuardLoss: string | null }>("/guards/pnl", {
+        method: "PUT",
+        body: {
+          enabled: pnlEnabled,
+          profitTarget: pnlProfit.trim() || null,
+          maxLoss: pnlLoss.trim() || null,
+        },
+      });
+      toast({
+        tone: "success",
+        title: r.pnlGuardEnabled ? "P&L Auto Square-Off Enabled" : "P&L Guard Disabled",
+      });
+    } catch (err) {
+      toast({ tone: "error", title: "Could not save P&L Guard", body: errorMessage(err) });
+    } finally {
+      setSavingGuard(false);
+    }
+  }
 
   async function remove(a: PriceAlert) {
     try {
@@ -76,6 +144,76 @@ export default function AlertsPage() {
       />
 
       <div className="mx-auto -mt-7 max-w-[1000px] space-y-4 px-4 lg:px-6">
+        <div className="grid gap-4 md:grid-cols-2">
+          {/* P&L Auto Square-Off Guard */}
+          <Card title="P&amp;L Alert &amp; Auto Square-Off">
+            <form onSubmit={savePnlGuard} className="space-y-3 p-4 text-xs">
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block">
+                  <span className="mb-1 block text-muted">Target Profit (₹)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={pnlProfit}
+                    onChange={(e) => setPnlProfit(e.target.value.replace(/[^\d.]/g, ""))}
+                    placeholder="e.g. 5000"
+                    className="num w-full rounded-xl bg-pill-idle px-3 py-2 font-semibold text-text outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-muted">Max Loss Limit (₹)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={pnlLoss}
+                    onChange={(e) => setPnlLoss(e.target.value.replace(/[^\d.]/g, ""))}
+                    placeholder="e.g. 2500"
+                    className="num w-full rounded-xl bg-pill-idle px-3 py-2 font-semibold text-text outline-none"
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-between pt-1">
+                <label className="flex items-center gap-2 font-medium text-text">
+                  <input type="checkbox" checked={pnlEnabled} onChange={(e) => setPnlEnabled(e.target.checked)} />
+                  Auto-square-off all positions when hit
+                </label>
+                <button
+                  type="submit"
+                  disabled={savingGuard}
+                  className="rounded-full bg-cta-buy px-4 py-1.5 font-semibold text-white transition hover:brightness-110"
+                >
+                  {savingGuard ? "Saving…" : "Save Guard"}
+                </button>
+              </div>
+            </form>
+          </Card>
+
+          {/* User Segment Kill Switch */}
+          <Card title="Segment Kill Switch">
+            <div className="space-y-2.5 p-4 text-xs">
+              <p className="text-muted">Pause trading in any segment immediately to protect yourself from over-trading.</p>
+              <div className="grid grid-cols-2 gap-2">
+                {(["EQUITY", "COMMODITY", "CURRENCY", "INDEX"] as const).map((seg) => {
+                  const killed = blockedSegments.includes(seg);
+                  return (
+                    <button
+                      key={seg}
+                      type="button"
+                      onClick={() => void toggleSegment(seg)}
+                      className={`flex items-center justify-between rounded-xl border px-3 py-2 font-semibold transition ${
+                        killed ? "border-sell/40 bg-sell-soft text-sell" : "border-line bg-panel-2 text-text hover:bg-hover"
+                      }`}
+                    >
+                      <span>{seg}</span>
+                      <span className="text-[10px] uppercase">{killed ? "Killed (OFF)" : "Active"}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </Card>
+        </div>
+
         <Card title={`Active (${active.length})`}>
           {alerts === null ? (
             <Spinner />

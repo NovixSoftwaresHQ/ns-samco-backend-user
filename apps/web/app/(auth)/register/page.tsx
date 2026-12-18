@@ -34,7 +34,7 @@ export default function RegisterPage() {
   }
 
   return (
-    <AuthShell title="Open a paper-trading account" subtitle="Free, instant, and no real money involved.">
+    <AuthShell title="Open a Samco account" subtitle="Quick, clean, and ready to trade.">
       <form onSubmit={submit} className="space-y-4" noValidate>
         <Field label="Full name" error={errors.displayName}>
           <input className={inputClass} autoComplete="name" value={form.displayName} onChange={(e) => setForm({ ...form, displayName: e.target.value })} required maxLength={80} />
@@ -54,7 +54,7 @@ export default function RegisterPage() {
         <label className="flex items-start gap-3 rounded-md border border-line bg-panel p-3">
           <input type="checkbox" className="mt-0.5 h-4 w-4" checked={ack} onChange={(e) => setAck(e.target.checked)} />
           <span className="text-[13px] leading-5 text-muted">
-            I understand this is a <strong className="text-text">paper-trading simulator</strong>: balances are virtual, prices are simulated (not live exchange data), and nothing can be deposited, withdrawn or redeemed.
+            I agree to the <strong className="text-text">Samco Terms &amp; Conditions</strong> for multi-asset trading.
           </span>
         </label>
         {errors.acceptTerms && <p className="text-xs text-down">{errors.acceptTerms}</p>}

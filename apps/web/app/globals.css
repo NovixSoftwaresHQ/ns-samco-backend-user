@@ -168,6 +168,12 @@ body {
   border-radius: 4px;
 }
 
+input.outline-none:focus-visible,
+textarea.outline-none:focus-visible,
+select.outline-none:focus-visible {
+  outline: none;
+}
+
 /* Thin, unobtrusive scrollbars for dense trading panels */
 .scroll-thin {
   scrollbar-width: thin;

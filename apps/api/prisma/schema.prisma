@@ -21,6 +21,7 @@ enum Role {
 
 enum UserStatus {
   ACTIVE
+  PENDING
   SUSPENDED
 }
 
@@ -43,11 +44,12 @@ enum OrderSide {
   SELL
 }
 
-/// MIS = intraday, CNC = delivery (equity only), NRML = carry forward (derivatives)
+/// MIS = intraday, CNC = delivery (equity only), NRML = carry forward (derivatives), MTF = 75% funded delivery
 enum ProductType {
   MIS
   CNC
   NRML
+  MTF
 }
 
 enum OrderType {
@@ -112,10 +114,22 @@ enum TimedTradeStatus {
   CANCELLED
 }
 
+enum GttStatus {
+  ACTIVE
+  TRIGGERED
+  CANCELLED
+}
+
+enum OptionStrategyStatus {
+  OPEN
+  CLOSED
+}
+
 model User {
   id           String     @id @default(uuid()) @db.Uuid
   /// stored lower-case; uniqueness enforced on the normalized value
   email        String     @unique
+  phone        String?    @unique
   passwordHash String     @map("password_hash")
   displayName  String     @map("display_name")
   clientCode   String     @unique @map("client_code")
@@ -123,6 +137,10 @@ model User {
   status             UserStatus       @default(ACTIVE)
   tradeOutcomeMode   TradeOutcomeMode @default(INHERIT) @map("trade_outcome_mode")
   tradeOutcomeAmount Decimal          @default(0) @map("trade_outcome_amount") @db.Decimal(20, 2)
+  blockedSegments    Segment[]        @default([]) @map("blocked_segments")
+  pnlGuardEnabled    Boolean          @default(false) @map("pnl_guard_enabled")
+  pnlGuardProfit     Decimal?         @map("pnl_guard_profit") @db.Decimal(20, 2)
+  pnlGuardLoss       Decimal?         @map("pnl_guard_loss") @db.Decimal(20, 2)
   createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
   lastLoginAt  DateTime?  @map("last_login_at") @db.Timestamptz(3)
@@ -140,6 +158,8 @@ model User {
   supportThread    SupportThread?
   supportMessages  SupportMessage[]
   timedTrades      TimedTrade[]
+  gttOrders        GttOrder[]
+  optionStrategies OptionStrategy[]
 
   @@map("users")
 }
@@ -197,8 +217,10 @@ model Instrument {
   trades         Trade[]
   positions      Position[]
   watchlistItems WatchlistItem[]
-  alerts         PriceAlert[]
-  timedTrades    TimedTrade[]
+  alerts           PriceAlert[]
+  timedTrades      TimedTrade[]
+  gttOrders        GttOrder[]
+  optionStrategies OptionStrategy[]
 
   @@map("instruments")
 }
@@ -512,4 +534,58 @@ model TimedTrade {
   @@index([status, expiresAt])
   @@index([userId, openedAt(sort: Desc)])
   @@map("timed_trades")
+}
+
+model GttOrder {
+  id              String      @id @default(uuid()) @db.Uuid
+  userId          String      @map("user_id") @db.Uuid
+  instrumentId    String      @map("instrument_id") @db.Uuid
+  side            OrderSide
+  product         ProductType
+  quantity        Int
+  triggerPrice    Decimal     @map("trigger_price") @db.Decimal(24, 8)
+  targetPrice     Decimal?    @map("target_price") @db.Decimal(24, 8)
+  stopLossPrice   Decimal?    @map("stop_loss_price") @db.Decimal(24, 8)
+  trailingSlStep  Decimal?    @map("trailing_sl_step") @db.Decimal(24, 8)
+  otoLimitPrice   Decimal?    @map("oto_limit_price") @db.Decimal(24, 8)
+  bestSeenPrice   Decimal?    @map("best_seen_price") @db.Decimal(24, 8)
+  status          GttStatus   @default(ACTIVE)
+  triggeredReason String?     @map("triggered_reason")
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  triggeredAt     DateTime?   @map("triggered_at") @db.Timestamptz(3)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@index([status, instrumentId])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("gtt_orders")
+}
+
+model OptionStrategy {
+  id               String               @id @default(uuid()) @db.Uuid
+  userId           String               @map("user_id") @db.Uuid
+  instrumentId     String               @map("instrument_id") @db.Uuid
+  underlyingSymbol String               @map("underlying_symbol")
+  strategyName     String               @map("strategy_name")
+  outlook          String
+  riskLevel        String               @map("risk_level")
+  lots             Int                  @default(1)
+  entrySpot        Decimal              @map("entry_spot") @db.Decimal(24, 8)
+  exitSpot         Decimal?             @map("exit_spot") @db.Decimal(24, 8)
+  marginRequired   Decimal              @map("margin_required") @db.Decimal(20, 2)
+  maxProfit        Decimal              @map("max_profit") @db.Decimal(20, 2)
+  maxLoss          Decimal              @map("max_loss") @db.Decimal(20, 2)
+  legsJson         Json                 @map("legs_json")
+  pnl              Decimal              @default(0) @db.Decimal(20, 2)
+  status           OptionStrategyStatus @default(OPEN)
+  openedAt         DateTime             @default(now()) @map("opened_at") @db.Timestamptz(3)
+  closedAt         DateTime?            @map("closed_at") @db.Timestamptz(3)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@index([userId, openedAt(sort: Desc)])
+  @@index([status])
+  @@map("option_strategies")
 }

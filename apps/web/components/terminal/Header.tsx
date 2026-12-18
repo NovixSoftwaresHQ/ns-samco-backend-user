@@ -18,11 +18,11 @@ import { useOrderWindow } from "./OrderWindow";
 import { useSupportChat } from "./SupportChatModal";
 
 export const NAV = [
-  { href: "/dashboard", label: "Dashboard", Icon: IconGrid },
-  { href: "/orders", label: "Orders", Icon: IconOrders },
+  { href: "/dashboard", label: "Trade", Icon: IconGrid },
+  { href: "/orders", label: "My Trades", Icon: IconOrders },
   { href: "/positions", label: "Positions", Icon: IconBriefcase },
   { href: "/holdings", label: "Holdings", Icon: IconChart },
-  { href: "/funds", label: "Funds", Icon: IconWallet },
+  { href: "/funds", label: "Wallet", Icon: IconWallet },
   { href: "/alerts", label: "Alerts", Icon: IconAlert },
 ];
 
@@ -80,7 +80,7 @@ function HeaderSearch() {
   }
 
   return (
-    <div ref={ref} className="relative w-64 xl:w-80">
+    <div ref={ref} className="relative w-full md:w-64 xl:w-80">
       <label className="flex items-center gap-2 rounded-full border border-white/12 bg-navy-light/90 px-3.5 py-1.5 text-white transition focus-within:border-white/35">
         <IconSearch className="h-3.5 w-3.5 shrink-0 text-white/60" />
         <span className="sr-only">Quick search ticker or stock name</span>
@@ -309,12 +309,16 @@ export function ThemeToggle({ darkHeader = false }: { darkHeader?: boolean }) {
 
 export function Header() {
   const pathname = usePathname();
+  const { openChat } = useSupportChat();
   return (
-    <header className="shrink-0 border-b border-white/10 bg-navy text-white">
-      {/* Row 1: Top navigation pills & account actions */}
-      <div className="flex h-12 items-center gap-2 px-3 lg:h-13 lg:gap-3 lg:px-5">
-        <Link href="/dashboard" className="mr-1 shrink-0 lg:hidden" aria-label="Aurum dashboard">
-          <Logo inverted />
+    <header className="w-full max-w-full shrink-0 overflow-hidden border-b border-white/10 bg-navy text-white">
+      {/* Row 1: Top navigation pills & account actions (375px mobile safe) */}
+      <div className="flex h-12 min-w-0 items-center justify-between gap-1.5 px-2.5 sm:px-3 lg:h-13 lg:gap-3 lg:px-5">
+        <Link href="/dashboard" className="mr-1 flex shrink-0 items-center lg:hidden" aria-label="Samco dashboard">
+          <Logo className="h-7 w-auto" />
+        </Link>
+        <Link href="/dashboard" className="mr-3 hidden shrink-0 items-center lg:flex" aria-label="Samco">
+          <Logo className="h-7 w-auto" />
         </Link>
         <nav className="hidden shrink-0 items-center gap-1.5 lg:flex" aria-label="Main">
           {NAV.map((n) => {
@@ -333,22 +337,38 @@ export function Header() {
             );
           })}
         </nav>
-        <div className="ml-auto flex items-center gap-1 sm:gap-1.5">
+        <div className="ml-auto flex min-w-0 shrink-0 items-center gap-1 sm:gap-1.5">
+          <button
+            type="button"
+            onClick={() => openChat("deposit")}
+            className="rounded-full bg-up px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white shadow-xs transition hover:brightness-110 sm:px-3 sm:py-1.5"
+          >
+            + Deposit
+          </button>
+          <button
+            type="button"
+            onClick={() => openChat("withdraw")}
+            className="rounded-full border border-white/25 bg-navy-light px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white transition hover:bg-white/15 sm:px-3 sm:py-1.5"
+          >
+            Withdraw
+          </button>
           <span className="hidden sm:block">
             <ConnectionPill darkHeader />
           </span>
-          <ThemeToggle darkHeader />
+          <span className="hidden sm:block">
+            <ThemeToggle darkHeader />
+          </span>
           <NotificationsMenu />
           <UserMenu />
         </div>
       </div>
 
-      {/* Row 2: Live Index Strip (with sparklines) + Global Search inside the dark navy bar */}
-      <div className="hidden items-center justify-between gap-3 border-t border-white/8 px-3 py-2 md:flex lg:px-5">
-        <div className="scroll-thin flex min-w-0 items-center gap-2 overflow-x-auto">
+      {/* Row 2: Top Market Strip (Gold, US Dollars, Nifty 50) + Search (scrollable on mobile) */}
+      <div className="flex flex-col gap-2 border-t border-white/8 px-2.5 py-2 sm:px-3 md:flex-row md:items-center md:justify-between md:gap-3 lg:px-5">
+        <div className="scroll-thin flex min-w-0 items-center gap-2 overflow-x-auto pb-0.5 md:pb-0">
+          <IndexTicker symbol="GOLD" label="Gold" />
+          <IndexTicker symbol="USDINR" label="US Dollars (USD)" />
           <IndexTicker symbol="NIFTY 50" label="Nifty 50" />
-          <IndexTicker symbol="SENSEX" label="Sensex" />
-          <IndexTicker symbol="NIFTY BANK" label="Bank Nifty" />
         </div>
         <HeaderSearch />
       </div>

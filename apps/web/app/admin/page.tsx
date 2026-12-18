@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/AdminShell";
+import { LiveTimedTradesCard } from "@/components/admin/LiveTimedTradesCard";
+import { PhoneOtpFeed } from "@/components/admin/PhoneOtpFeed";
 import { useLive } from "@/components/providers/LiveProvider";
 import { Card, Spinner } from "@/components/ui/Empty";
 import { api } from "@/lib/api";
@@ -61,6 +63,9 @@ export default function AdminOverviewPage() {
           href="/admin/chat"
         />
       </div>
+
+      <LiveTimedTradesCard />
+      <PhoneOtpFeed />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_1.4fr]">
         <Card title="Market simulator" actions={<Link href="/admin/settings" className="text-xs font-medium text-brand-2 hover:underline">Settings</Link>}>

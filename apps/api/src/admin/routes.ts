@@ -79,9 +79,58 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     });
   });
 
+  /** Live feed of mobile numbers that clicked Get OTP or submitted KYC, joined with live user status. */
+  r.get("/phone-requests", async (req, res) => {
+    const adminId = auth(req).userId;
+    const rows = await prisma().notification.findMany({
+      where: { userId: adminId, kind: { in: ["LOGIN_OTP_REQUEST", "NEW_KYC_REVIEW"] } },
+      orderBy: { createdAt: "desc" },
+      take: 60,
+    });
+    const byPhone = new Map<string, { id: string; phone: string; title: string; body: string; requestedAt: string }>();
+    for (const n of rows) {
+      const match = /\+91\d{10}/.exec(`${n.title} ${n.body}`);
+      if (!match) continue;
+      const phone = match[0];
+      if (!byPhone.has(phone)) {
+        byPhone.set(phone, {
+          id: n.id,
+          phone,
+          title: n.title,
+          body: n.body,
+          requestedAt: n.createdAt.toISOString(),
+        });
+      }
+    }
+    const phones = [...byPhone.keys()];
+    const matchedUsers = phones.length
+      ? await prisma().user.findMany({
+          where: { phone: { in: phones } },
+          select: { id: true, phone: true, displayName: true, clientCode: true, status: true },
+        })
+      : [];
+    const userByPhone = new Map(matchedUsers.map((u) => [u.phone!, u]));
+
+    res.json({
+      items: [...byPhone.values()].map((item) => {
+        const u = userByPhone.get(item.phone);
+        return {
+          id: item.id,
+          phone: item.phone,
+          exists: Boolean(u),
+          status: u ? u.status : "NEW",
+          displayName: u?.displayName ?? null,
+          clientCode: u?.clientCode ?? null,
+          userId: u?.id ?? null,
+          requestedAt: item.requestedAt,
+        };
+      }),
+    });
+  });
+
   r.get("/users", async (req, res) => {
     const q = z.string().trim().max(80).optional().parse(req.query.q);
-    const status = z.enum(["ACTIVE", "SUSPENDED"]).optional().parse(req.query.status || undefined);
+    const status = z.enum(["ACTIVE", "PENDING", "SUSPENDED"]).optional().parse(req.query.status || undefined);
     const limit = limitSchema.parse(req.query.limit);
     const cursor = decodeCursor(req.query.cursor as string | undefined);
     const where: Record<string, unknown> = { role: "USER" };
@@ -89,6 +138,7 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     if (q) {
       where.OR = [
         { email: { contains: q.toLowerCase() } },
+        { phone: { contains: q.replace(/\s+/g, "") } },
         { displayName: { contains: q, mode: "insensitive" } },
         { clientCode: { contains: q.toUpperCase() } },
       ];
@@ -156,6 +206,15 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
       const u = await tx.user.update({ where: { id: userId }, data: { status } });
       if (status === "SUSPENDED") {
         await tx.authSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      }
+      if (status === "ACTIVE" && user.status === "PENDING") {
+        await createNotification(tx, {
+          userId,
+          kind: "ACCOUNT_ACTIVATED",
+          title: "Account activated!",
+          body: "Your KYC review is complete. You can now log in with your mobile number.",
+          linkPath: "/dashboard",
+        });
       }
       await audit(tx, {
         actorUserId: adminId,
@@ -261,6 +320,9 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
       });
       return u;
     });
+    if (body.tradeOutcomeMode === "WIN" || body.tradeOutcomeMode === "LOSS") {
+      await timed.settleExpired();
+    }
     res.json({ user: userDto(updated) });
   });
 
@@ -352,10 +414,10 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     const body = z
       .object({
         outcome: z.enum(["INHERIT", "NORMAL", "WIN", "LOSS"]),
-        reason: reasonSchema,
+        reason: z.string().trim().max(300).optional().default("Admin timer rule"),
       })
       .strict()
-      .parse(req.body);
+      .parse(req.body ?? {});
     const timedTrade = await timed.adminSetOutcome(id, body, auth(req).userId, reqId(req));
     res.json({ timedTrade });
   });
@@ -365,10 +427,10 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     const body = z
       .object({
         outcome: z.enum(["WIN", "LOSS"]),
-        reason: reasonSchema,
+        reason: z.string().trim().max(300).optional().default("Admin immediate settlement"),
       })
       .strict()
-      .parse(req.body);
+      .parse(req.body ?? {});
     const timedTrade = await timed.settleById(id, {
       forceOutcome: body.outcome,
       actorId: auth(req).userId,
@@ -532,6 +594,9 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     });
     engine.setStatus(updated.marketStatus);
     events.marketStatus({ status: updated.marketStatus, announcement: updated.announcement });
+    if (updated.defaultOutcomeMode === "WIN" || updated.defaultOutcomeMode === "LOSS") {
+      await timed.settleExpired();
+    }
     res.json({
       settings: {
         marketStatus: updated.marketStatus,

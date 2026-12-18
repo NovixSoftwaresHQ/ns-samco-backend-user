@@ -14,9 +14,9 @@ import { useLivePositions } from "@/lib/pnl";
 import type { FundTxn } from "@/lib/types";
 
 const KIND_LABEL: Record<FundTxn["kind"], string> = {
-  OPENING_CREDIT: "Opening virtual funds",
+  OPENING_CREDIT: "Opening balance",
   REALIZED_PNL: "Realised P&L",
-  RESET: "Virtual funds reset",
+  RESET: "Balance reset",
   ADJUSTMENT: "Account settlement",
 };
 

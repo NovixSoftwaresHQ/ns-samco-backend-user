@@ -22,7 +22,7 @@ export function ReasonDialog({
   onClose: () => void;
   children?: ReactNode;
 }) {
-  const [reason, setReason] = useState("");
+  const [reason, setReason] = useState("Admin action");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const valid = reason.trim().length >= 3;

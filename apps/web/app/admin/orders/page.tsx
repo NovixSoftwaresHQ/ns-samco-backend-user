@@ -21,7 +21,7 @@ type TimedDialog = { trade: TimedRow; action: "outcome" | "settle"; outcome: "WI
 export default function AdminOrdersPage() {
   const toast = useToast();
   const live = useLive();
-  const [view, setView] = useState<"orders" | "timed">("orders");
+  const [view, setView] = useState<"orders" | "timed">("timed");
   const [status, setStatus] = useState<"" | OrderStatus>("");
   const [data, setData] = useState<{ items: Row[]; next: string | null } | null>(null);
   const [timedData, setTimedData] = useState<TimedRow[] | null>(null);
@@ -171,13 +171,21 @@ export default function AdminOrdersPage() {
                             </button>
                             <button
                               className="rounded bg-up px-2 py-1 text-xs font-semibold text-white"
-                              onClick={() => setTimedDialog({ trade: t, action: "settle", outcome: "WIN" })}
+                              onClick={async () => {
+                                await api(`/admin/timed-trades/${t.id}/settle`, { method: "POST", body: { outcome: "WIN" } });
+                                toast({ tone: "success", title: `${t.symbol} settled as WIN` });
+                                await load();
+                              }}
                             >
                               Settle Win
                             </button>
                             <button
                               className="rounded bg-sell px-2 py-1 text-xs font-semibold text-white"
-                              onClick={() => setTimedDialog({ trade: t, action: "settle", outcome: "LOSS" })}
+                              onClick={async () => {
+                                await api(`/admin/timed-trades/${t.id}/settle`, { method: "POST", body: { outcome: "LOSS" } });
+                                toast({ tone: "success", title: `${t.symbol} settled as LOSS` });
+                                await load();
+                              }}
                             >
                               Settle Loss
                             </button>

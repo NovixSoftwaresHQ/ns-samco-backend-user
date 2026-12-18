@@ -38,7 +38,7 @@ function DesktopSidebar() {
   return (
     <aside className="hidden w-[72px] shrink-0 flex-col items-center justify-between border-r border-white/10 bg-navy py-3 text-white lg:flex" aria-label="Sidebar navigation">
       <div className="flex w-full flex-col items-center gap-4">
-        <Link href="/dashboard" aria-label="Aurum dashboard" className="flex h-10 w-10 items-center justify-center rounded-xl transition hover:bg-white/10">
+        <Link href="/dashboard" aria-label="Samco dashboard" className="flex h-10 w-10 items-center justify-center rounded-xl transition hover:bg-white/10">
           <LogoMark size={30} />
         </Link>
         <nav className="flex w-full flex-col items-center gap-1.5 px-1.5" aria-label="Primary">
@@ -127,14 +127,14 @@ export function TerminalShell({ children }: { children: ReactNode }) {
             <SupportChatProvider>
               <OrderWindowProvider>
                 <KeyboardShortcuts />
-                <div className="flex h-dvh flex-col bg-bg">
-                  <div className="flex min-h-0 flex-1">
+                <div className="flex h-dvh w-full max-w-full flex-col overflow-x-hidden bg-bg">
+                  <div className="flex min-h-0 min-w-0 flex-1">
                     <DesktopSidebar />
                     <div className="flex min-w-0 flex-1 flex-col">
                       <Header />
                       <OfflineBanner />
-                      <div className="flex min-h-0 flex-1">
-                        <main id="main" className="scroll-thin min-w-0 flex-1 overflow-y-auto bg-bg">
+                      <div className="flex min-h-0 min-w-0 flex-1">
+                        <main id="main" className="scroll-thin min-w-0 flex-1 overflow-x-hidden overflow-y-auto bg-bg">
                           {children}
                         </main>
                         <div className="relative hidden w-[348px] shrink-0 flex-col bg-bg pt-3 pr-4 pb-4 before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-12 before:bg-navy lg:flex xl:w-[368px]">

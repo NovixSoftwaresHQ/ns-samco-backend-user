@@ -28,7 +28,7 @@ export const orderInputSchema = z
   .object({
     instrumentId: z.uuid(),
     side: z.enum(["BUY", "SELL"]),
-    product: z.enum(["MIS", "CNC", "NRML"]),
+    product: z.enum(["MIS", "CNC", "NRML", "MTF"]),
     orderType: z.enum(["MARKET", "LIMIT", "SL", "SLM"]),
     validity: z.enum(["DAY", "IOC"]).default("DAY"),
     quantity: z.number().int("Quantity must be a whole number").min(1, "Quantity must be at least 1"),
@@ -97,9 +97,9 @@ export class TradingService {
 
   private normalize(inst: InstrumentInfo, input: Omit<OrderInput, "instrumentId">): NormalizedOrder {
     if (!inst.tradable) throw new AppError(422, "INSTRUMENT_NOT_TRADABLE", `${inst.symbol} is an index and cannot be traded`);
-    const allowed: ProductType[] = inst.segment === "EQUITY" ? ["MIS", "CNC"] : ["MIS", "NRML"];
+    const allowed: ProductType[] = inst.segment === "EQUITY" ? ["MIS", "CNC", "MTF"] : ["MIS", "NRML"];
     if (!allowed.includes(input.product)) {
-      throw invalidOrder(inst.segment === "EQUITY" ? "Equity orders must be Intraday (MIS) or Delivery (CNC)" : "Derivative orders must be Intraday (MIS) or Carry forward (NRML)");
+      throw invalidOrder(inst.segment === "EQUITY" ? "Equity orders must be Intraday (MIS), Delivery (CNC) or MTF" : "Derivative orders must be Intraday (MIS) or Carry forward (NRML)");
     }
     if (input.quantity > inst.maxQuantity) throw invalidOrder(`Maximum quantity per order is ${inst.maxQuantity}`);
     const needsPrice = input.orderType === "LIMIT" || input.orderType === "SL";
@@ -141,16 +141,17 @@ export class TradingService {
 
   /** Funds snapshot inside a transaction that already holds the user lock. */
   private async fundsInTx(tx: Tx, userId: string, excludeOrderId?: string): Promise<{ funds: Funds; positions: Awaited<ReturnType<Tx["position"]["findMany"]>>; pending: Awaited<ReturnType<Tx["order"]["findMany"]>> }> {
-    const [account, positions, pending, activeTimed] = await Promise.all([
+    const [account, positions, pending, activeTimed, openStrategies] = await Promise.all([
       tx.account.findUnique({ where: { userId } }),
       tx.position.findMany({ where: { userId } }),
       tx.order.findMany({ where: { userId, status: { in: PENDING } } }),
       tx.timedTrade.aggregate({ where: { userId, status: "ACTIVE" }, _sum: { stake: true } }),
+      tx.optionStrategy.aggregate({ where: { userId, status: "OPEN" }, _sum: { marginRequired: true } }),
     ]);
     if (!account) throw notFound("Account");
     const blocked = pending
       .filter((o) => o.id !== excludeOrderId)
-      .reduce((acc, o) => acc.plus(dec(o.blockedMargin)), dec(activeTimed._sum.stake ?? 0));
+      .reduce((acc, o) => acc.plus(dec(o.blockedMargin)), dec(activeTimed._sum.stake ?? 0).plus(dec(openStrategies._sum.marginRequired ?? 0)));
     const funds = computeFunds({
       cashBalance: account.cashBalance,
       openingBalance: account.openingBalance,
@@ -176,13 +177,13 @@ export class TradingService {
     const pos = positions.find((p) => p.instrumentId === inst.id && p.product === o.product);
     const currentNet = pos?.netQuantity ?? 0;
 
-    if (o.product === "CNC" && o.side === "SELL") {
+    if ((o.product === "CNC" || o.product === "MTF") && o.side === "SELL") {
       const pendingSells = pending
-        .filter((p) => p.id !== excludeOrderId && p.instrumentId === inst.id && p.product === "CNC" && p.side === "SELL")
+        .filter((p) => p.id !== excludeOrderId && p.instrumentId === inst.id && p.product === o.product && p.side === "SELL")
         .reduce((acc, p) => acc + (p.quantity - p.filledQuantity), 0);
       const free = currentNet - pendingSells;
       if (o.quantity > free) {
-        return { kind: "REJECT", message: free <= 0 ? "No delivery holdings available to sell" : `Only ${free} shares available to sell from holdings` };
+        return { kind: "REJECT", message: free <= 0 ? `No ${o.product === "MTF" ? "MTF" : "delivery"} holdings available to sell` : `Only ${free} shares available to sell from ${o.product === "MTF" ? "MTF" : "holdings"}` };
       }
     }
 
@@ -393,6 +394,10 @@ export class TradingService {
 
     const result = await withTx(async (tx) => {
       await lockUser(tx, userId);
+      const userKill = await tx.user.findUnique({ where: { id: userId }, select: { blockedSegments: true } });
+      if (userKill?.blockedSegments.includes(inst.segment)) {
+        throw new AppError(403, "FORBIDDEN", `Trading in ${inst.segment} is turned off via your Kill Switch`);
+      }
       if (clientOrderId) {
         const existing = await tx.order.findUnique({ where: { userId_clientOrderId: { userId, clientOrderId } } });
         if (existing) {
@@ -818,15 +823,18 @@ export class TradingService {
 
   async getFunds(userId: string) {
     const db = prisma();
-    const [account, positions, blocked, activeTimed, settings] = await Promise.all([
+    const [account, positions, blocked, activeTimed, openStrategies, settings] = await Promise.all([
       db.account.findUnique({ where: { userId } }),
       db.position.findMany({ where: { userId, netQuantity: { not: 0 } } }),
       db.order.aggregate({ where: { userId, status: { in: PENDING } }, _sum: { blockedMargin: true } }),
       db.timedTrade.aggregate({ where: { userId, status: "ACTIVE" }, _sum: { stake: true } }),
+      db.optionStrategy.aggregate({ where: { userId, status: "OPEN" }, _sum: { marginRequired: true } }),
       db.platformSettings.findUnique({ where: { id: 1 } }),
     ]);
     if (!account) throw notFound("Account");
-    const pendingPlusTimed = dec(blocked._sum.blockedMargin ?? 0).plus(dec(activeTimed._sum.stake ?? 0));
+    const pendingPlusTimed = dec(blocked._sum.blockedMargin ?? 0)
+      .plus(dec(activeTimed._sum.stake ?? 0))
+      .plus(dec(openStrategies._sum.marginRequired ?? 0));
     const funds = computeFunds({
       cashBalance: account.cashBalance,
       openingBalance: account.openingBalance,
@@ -920,9 +928,9 @@ export class TradingService {
     });
   }
 
-  /** Delivery (CNC) holdings. */
+  /** Delivery (CNC & MTF) holdings. */
   async listHoldings(userId: string) {
-    const rows = await prisma().position.findMany({ where: { userId, product: "CNC", netQuantity: { gt: 0 } }, orderBy: { createdAt: "asc" } });
+    const rows = await prisma().position.findMany({ where: { userId, product: { in: ["CNC", "MTF"] }, netQuantity: { gt: 0 } }, orderBy: { createdAt: "asc" } });
     return rows.map((p) => {
       const inst = this.engine.getInstrument(p.instrumentId);
       const q = this.engine.getQuote(p.instrumentId);

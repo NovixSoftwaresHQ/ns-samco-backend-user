@@ -12,9 +12,9 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { api, errorMessage } from "@/lib/api";
 import { fmt, fmtDateTime, fmtTime, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
 import { useQuote } from "@/lib/quotes-store";
-import type { Order, Trade } from "@/lib/types";
+import type { GttOrder, OptionStrategyItem, Order, Trade } from "@/lib/types";
 
-type Tab = "open" | "executed" | "trades" | "timed" | "history";
+type Tab = "open" | "executed" | "trades" | "timed" | "gtt" | "strategies" | "history";
 
 function SideBadge({ side }: { side: string }) {
   return <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${side === "BUY" ? "bg-buy-soft text-buy" : "bg-sell-soft text-sell"}`}>{side}</span>;
@@ -30,8 +30,10 @@ export default function OrdersPage() {
   const live = useLive();
   const toast = useToast();
   const openOrder = useOrderWindow();
-  const [tab, setTab] = useState<Tab>("open");
+  const [tab, setTab] = useState<Tab>("timed");
   const [trades, setTrades] = useState<Trade[] | null>(null);
+  const [gttOrders, setGttOrders] = useState<GttOrder[] | null>(null);
+  const [strategies, setStrategies] = useState<OptionStrategyItem[] | null>(null);
   const [history, setHistory] = useState<{ items: Order[]; next: string | null } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -41,6 +43,8 @@ export default function OrdersPage() {
   const nowMs = useNowTick(tab === "timed" && activeTimersCount > 0);
 
   const loadTrades = useCallback(() => api<{ items: Trade[] }>("/trades?limit=100").then((r) => setTrades(r.items)), []);
+  const loadGtt = useCallback(() => api<{ items: GttOrder[] }>("/gtt").then((r) => setGttOrders(r.items)), []);
+  const loadStrategies = useCallback(() => api<{ items: OptionStrategyItem[] }>("/options/strategies").then((r) => setStrategies(r.items)), []);
   const loadHistory = useCallback(async (cursor?: string) => {
     const r = await api<{ items: Order[]; nextCursor: string | null }>(`/orders?scope=history&limit=50${cursor ? `&cursor=${cursor}` : ""}`);
     setHistory((h) => ({ items: cursor && h ? [...h.items, ...r.items] : r.items, next: r.nextCursor }));
@@ -48,10 +52,14 @@ export default function OrdersPage() {
 
   useEffect(() => {
     if (tab === "trades") void loadTrades();
+    if (tab === "gtt") void loadGtt();
+    if (tab === "strategies") void loadStrategies();
     if (tab === "history") void loadHistory();
-  }, [tab, loadTrades, loadHistory]);
+  }, [tab, loadTrades, loadGtt, loadStrategies, loadHistory]);
 
   useEffect(() => live.on("trade.executed", () => tab === "trades" && void loadTrades()), [live, tab, loadTrades]);
+  useEffect(() => live.on("gtt.updated", () => tab === "gtt" && void loadGtt()), [live, tab, loadGtt]);
+  useEffect(() => live.on("strategy.updated", () => tab === "strategies" && void loadStrategies()), [live, tab, loadStrategies]);
 
   async function cancel(o: Order) {
     setBusy(o.id);
@@ -190,11 +198,13 @@ export default function OrdersPage() {
           value={tab}
           onChange={setTab}
           items={[
-            { value: "open", label: "Open orders", count: open.length },
-            { value: "executed", label: "Executed / closed today", count: executed.length },
-            { value: "trades", label: "Trade book" },
             { value: "timed", label: "Timer trades", count: activeTimersCount },
-            { value: "history", label: "Order history" },
+            { value: "open", label: "Open orders", count: open.length },
+            { value: "executed", label: "Executed today", count: executed.length },
+            { value: "trades", label: "Trade book" },
+            { value: "gtt", label: "GTT / OTO" },
+            { value: "strategies", label: "Option Strategies" },
+            { value: "history", label: "History" },
           ]}
         />
         {tab === "open" && (open.length ? orderTable(open, true) : <Empty title="No open orders" body="Pending limit and stop-loss orders will appear here until they execute or are cancelled." icon="⌛" />)}
@@ -350,6 +360,118 @@ export default function OrdersPage() {
                 </table>
               </div>
             </>
+          ))}
+        {tab === "gtt" &&
+          (gttOrders === null ? (
+            <Spinner label="Loading GTT orders" />
+          ) : gttOrders.length === 0 ? (
+            <Empty title="No GTT / OTO orders" body="Open any Buy/Sell dialog and choose GTT / OTO to set Target, Stop-Loss, Trailing SL or OTO." icon="⏱" />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="num w-full min-w-[780px]">
+                <thead className="text-left text-xs text-muted">
+                  <tr className="border-b border-line">
+                    <th className="px-4 py-2 font-medium">Created</th>
+                    <th className="px-2 py-2 font-medium">Order</th>
+                    <th className="px-2 py-2 text-right font-medium">Trigger</th>
+                    <th className="px-2 py-2 text-right font-medium">Target / SL / Trail</th>
+                    <th className="px-2 py-2 text-right font-medium">OTO Limit</th>
+                    <th className="px-2 py-2 font-medium">Status</th>
+                    <th className="px-4 py-2 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {gttOrders.map((g) => (
+                    <tr key={g.id} className="border-b border-line hover:bg-hover">
+                      <td className="px-4 py-2.5 text-muted">{fmtDateTime(g.createdAt)}</td>
+                      <td className="px-2 py-2.5">
+                        <SideBadge side={g.side} /> <span className="font-semibold">{g.symbol}</span> ({g.quantity} · {PRODUCT_LABEL[g.product]})
+                      </td>
+                      <td className="px-2 py-2.5 text-right">{fmt(g.triggerPrice)}</td>
+                      <td className="px-2 py-2.5 text-right text-xs">
+                        {g.targetPrice ? `T: ${fmt(g.targetPrice)}` : ""} {g.stopLossPrice ? `SL: ${fmt(g.stopLossPrice)}` : ""} {g.trailingSlStep ? `(Trail ${fmt(g.trailingSlStep)})` : ""}
+                      </td>
+                      <td className="px-2 py-2.5 text-right">{g.otoLimitPrice ? fmt(g.otoLimitPrice) : "—"}</td>
+                      <td className="px-2 py-2.5">
+                        <StatusBadge status={g.status} />
+                        {g.triggeredReason && <p className="text-[11px] text-muted">{g.triggeredReason}</p>}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        {g.status === "ACTIVE" ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api(`/gtt/${g.id}`, { method: "DELETE" });
+                              void loadGtt();
+                            }}
+                            className="rounded-full bg-sell-soft px-3 py-1 text-xs font-semibold text-sell"
+                          >
+                            Cancel
+                          </button>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ))}
+        {tab === "strategies" &&
+          (strategies === null ? (
+            <Spinner label="Loading option strategies" />
+          ) : strategies.length === 0 ? (
+            <Empty title="No Option Strategies deployed" body="Open any chart and select the Option Chain tab to pick Up/Down strategies or build your own." icon="⚡" />
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="num w-full min-w-[780px]">
+                <thead className="text-left text-xs text-muted">
+                  <tr className="border-b border-line">
+                    <th className="px-4 py-2 font-medium">Opened</th>
+                    <th className="px-2 py-2 font-medium">Strategy</th>
+                    <th className="px-2 py-2 font-medium">Underlying</th>
+                    <th className="px-2 py-2 text-right font-medium">Margin</th>
+                    <th className="px-2 py-2 text-right font-medium">P&amp;L</th>
+                    <th className="px-2 py-2 font-medium">Status</th>
+                    <th className="px-4 py-2 text-right font-medium">Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {strategies.map((st) => (
+                    <tr key={st.id} className="border-b border-line hover:bg-hover">
+                      <td className="px-4 py-2.5 text-muted">{fmtDateTime(st.openedAt)}</td>
+                      <td className="px-2 py-2.5 font-semibold">{st.strategyName} ({st.outlook})</td>
+                      <td className="px-2 py-2.5">{st.underlyingSymbol}</td>
+                      <td className="px-2 py-2.5 text-right">₹{fmt(st.marginRequired)}</td>
+                      <td className="px-2 py-2.5 text-right">
+                        <Pnl value={st.pnl} />
+                      </td>
+                      <td className="px-2 py-2.5">
+                        <span className="rounded-full bg-panel-2 px-2.5 py-0.5 text-[11px] font-semibold">{st.status}</span>
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        {st.status === "OPEN" ? (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await api(`/options/strategies/${st.id}/close`, { method: "POST", body: {} });
+                              void loadStrategies();
+                              void account.refresh(["funds"]);
+                            }}
+                            className="rounded-full bg-sell px-3 py-1 text-xs font-semibold text-white"
+                          >
+                            Exit
+                          </button>
+                        ) : (
+                          "Closed"
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           ))}
         {tab === "history" &&
           (history === null ? (

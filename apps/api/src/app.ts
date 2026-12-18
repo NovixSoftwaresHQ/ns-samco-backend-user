@@ -15,6 +15,9 @@ import type { OrderMatcher } from "./trading/matcher.ts";
 import { tradingRouter } from "./trading/routes.ts";
 import type { TradingService } from "./trading/service.ts";
 import { timedRouter, type TimedTradeService } from "./trading/timed.ts";
+import { gttRouter, type GttService } from "./trading/gtt.ts";
+import { guardsRouter } from "./trading/guards.ts";
+import { optionsRouter } from "./trading/options.ts";
 import { supportRouter } from "./support/routes.ts";
 import { watchlistRouter } from "./watchlists/routes.ts";
 
@@ -24,6 +27,7 @@ export interface AppDeps {
   matcher: OrderMatcher;
   alerts: AlertService;
   timed: TimedTradeService;
+  gtt: GttService;
 }
 
 export function createApp(deps: AppDeps): Express {
@@ -48,12 +52,15 @@ export function createApp(deps: AppDeps): Express {
   api.use(csrfProtection);
   api.use("/auth", authRouter());
   api.use("/market", marketRouter(deps.engine));
+  api.use(optionsRouter(deps.engine));
   api.use("/admin", adminRouter(deps));
   // Root-mounted routers apply router-level guards to everything that reaches
   // them, so order matters: any-role routes first, then USER-only routes.
   api.use(notificationsRouter());
   api.use(tradingRouter(deps.trading));
   api.use(timedRouter(deps.timed));
+  api.use(gttRouter(deps.gtt));
+  api.use(guardsRouter());
   api.use(watchlistRouter(deps.engine));
   api.use(alertsRouter(deps.alerts));
   api.use(supportRouter());

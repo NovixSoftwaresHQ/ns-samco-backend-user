@@ -10,7 +10,7 @@ export interface SessionUser {
   sessionId: string;
   userId: string;
   role: "USER" | "ADMIN";
-  status: "ACTIVE" | "SUSPENDED";
+  status: "ACTIVE" | "PENDING" | "SUSPENDED";
   email: string;
   displayName: string;
   clientCode: string;

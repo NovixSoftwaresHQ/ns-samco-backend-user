@@ -63,7 +63,7 @@ export const fmtTime = (iso: string | null | undefined) => (iso ? timeFmt.format
 export const fmtDateTime = (iso: string | null | undefined) => (iso ? dateTimeFmt.format(new Date(iso)) : "—");
 export const fmtDate = (iso: string | null | undefined) => (iso ? dateFmt.format(new Date(iso)) : "—");
 
-export const PRODUCT_LABEL: Record<string, string> = { MIS: "Intraday", CNC: "Delivery", NRML: "Carry fwd" };
+export const PRODUCT_LABEL: Record<string, string> = { MIS: "Intraday", CNC: "Delivery", NRML: "Carry fwd", MTF: "MTF (75% Funded)" };
 export const ORDER_TYPE_LABEL: Record<string, string> = { MARKET: "Market", LIMIT: "Limit", SL: "SL", SLM: "SL-M" };
 export const STATUS_LABEL: Record<string, string> = {
   OPEN: "Open",

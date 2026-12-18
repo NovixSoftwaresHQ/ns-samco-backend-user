@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/AdminShell";
+import { PhoneOtpFeed } from "@/components/admin/PhoneOtpFeed";
 import { Pnl } from "@/components/ui/Change";
 import { Card, Empty, Spinner } from "@/components/ui/Empty";
 import { api } from "@/lib/api";
@@ -13,7 +14,7 @@ type Row = User & { cashBalance: string | null; realizedPnl: string | null; orde
 
 export default function AdminUsersPage() {
   const [q, setQ] = useState("");
-  const [status, setStatus] = useState<"" | "ACTIVE" | "SUSPENDED">("");
+  const [status, setStatus] = useState<"" | "ACTIVE" | "PENDING" | "SUSPENDED">("");
   const [data, setData] = useState<{ items: Row[]; next: string | null } | null>(null);
 
   const load = useCallback(
@@ -35,8 +36,9 @@ export default function AdminUsersPage() {
 
   return (
     <div className="mx-auto max-w-[1200px] p-4 lg:p-6">
-      <PageHeader title="Users" subtitle="Search by name, e-mail or client ID." />
-      <div className="mb-3 flex flex-wrap gap-2">
+      <PageHeader title="Users" subtitle="Search by name, mobile, e-mail or client ID." />
+      <PhoneOtpFeed />
+      <div className="mt-4 mb-3 flex flex-wrap gap-2">
         <input
           type="search"
           value={q}
@@ -48,6 +50,7 @@ export default function AdminUsersPage() {
         <select value={status} onChange={(e) => setStatus(e.target.value as typeof status)} aria-label="Status" className="rounded-md border border-line bg-panel px-3 py-2">
           <option value="">All statuses</option>
           <option value="ACTIVE">Active</option>
+          <option value="PENDING">Pending KYC</option>
           <option value="SUSPENDED">Suspended</option>
         </select>
       </div>
@@ -80,11 +83,21 @@ export default function AdminUsersPage() {
                         <Link href={`/admin/users/${u.id}`} className="font-medium hover:underline">
                           {u.displayName}
                         </Link>
-                        <p className="text-xs text-muted">{u.email}</p>
+                        <p className="text-xs text-muted">{u.phone ? `${u.phone} · ` : ""}{u.email}</p>
                       </td>
                       <td className="px-2 py-2.5">{u.clientCode}</td>
                       <td className="px-2 py-2.5">
-                        <span className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${u.status === "ACTIVE" ? "bg-buy-soft text-brand-2" : "bg-sell-soft text-down"}`}>{u.status}</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[11px] font-semibold ${
+                            u.status === "ACTIVE"
+                              ? "bg-buy-soft text-brand-2"
+                              : u.status === "PENDING"
+                                ? "bg-panel-2 text-text ring-1 ring-line"
+                                : "bg-sell-soft text-down"
+                          }`}
+                        >
+                          {u.status}
+                        </span>
                       </td>
                       <td className="px-2 py-2.5">
                         <span

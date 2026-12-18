@@ -8,6 +8,7 @@ import { useLive } from "@/components/providers/LiveProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { AlertDialog } from "@/components/terminal/AlertDialog";
 import { MarketDepth } from "@/components/terminal/MarketDepth";
+import { OptionChainTab } from "@/components/terminal/OptionChainTab";
 import { useOrderWindow } from "@/components/terminal/OrderWindow";
 import { INTERVALS, PriceChart, type ChartKind, type IntervalId } from "@/components/terminal/PriceChart";
 import { TimerTradePanel } from "@/components/terminal/TimerTradePanel";
@@ -50,8 +51,8 @@ export default function ChartPage() {
   const inst = live.bySymbol.get(symbol);
   const quote = useQuote(inst?.id);
   const openOrder = useOrderWindow();
-  const [tab, setTab] = useState<"overview" | "depth" | "activity">("overview");
-  const [tradeMode, setTradeMode] = useState<"standard" | "timer">("standard");
+  const [tab, setTab] = useState<"overview" | "depth" | "options" | "activity">("overview");
+  const [tradeMode, setTradeMode] = useState<"standard" | "timer">("timer");
   const [interval, setChartInterval] = useState<IntervalId>("5m");
   const [kind, setKind] = useState<ChartKind>("area");
   const [indicators, setIndicators] = useState({ sma20: false, ema50: false });
@@ -140,6 +141,7 @@ export default function ChartPage() {
               [
                 ["overview", "Overview"],
                 ["depth", "Market Depth"],
+                ["options", "Option Chain"],
                 ["activity", "Activity"],
               ] as const
             ).map(([id, label]) => {
@@ -159,17 +161,8 @@ export default function ChartPage() {
               );
             })}
           </div>
-          {inst.tradable && (
+          {inst.enabled && !inst.halted && (
             <div className="flex shrink-0 items-center rounded-full border border-white/15 bg-white/10 p-0.5 text-[11px] font-semibold">
-              <button
-                type="button"
-                onClick={() => setTradeMode("standard")}
-                className={`rounded-full px-3 py-1 transition ${
-                  tradeMode === "standard" ? "bg-white text-[#0A1128] shadow-xs" : "text-white/80 hover:text-white"
-                }`}
-              >
-                Standard
-              </button>
               <button
                 type="button"
                 onClick={() => setTradeMode("timer")}
@@ -179,6 +172,17 @@ export default function ChartPage() {
               >
                 Timer Trade
               </button>
+              {inst.tradable && (
+                <button
+                  type="button"
+                  onClick={() => setTradeMode("standard")}
+                  className={`rounded-full px-3 py-1 transition ${
+                    tradeMode === "standard" ? "bg-white text-[#0A1128] shadow-xs" : "text-white/80 hover:text-white"
+                  }`}
+                >
+                  Standard
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -263,7 +267,7 @@ export default function ChartPage() {
 
           {tab === "overview" && (
             <>
-              <div className="relative h-[300px] sm:h-[360px] lg:min-h-[300px] lg:flex-1">
+              <div className="relative h-[240px] sm:h-[280px] lg:min-h-[250px] lg:flex-1">
                 <PriceChart
                   instrument={inst}
                   interval={interval}
@@ -295,6 +299,12 @@ export default function ChartPage() {
           {tab === "depth" && (
             <div className="flex-1 overflow-y-auto p-4">
               <MarketDepth instrument={inst} />
+            </div>
+          )}
+
+          {tab === "options" && (
+            <div className="flex-1 overflow-y-auto">
+              <OptionChainTab instrument={inst} />
             </div>
           )}
 
@@ -362,7 +372,7 @@ export default function ChartPage() {
         )}
 
         {/* Timer Trade Panel OR Sticky Dual Bottom Action Bar */}
-        {inst.tradable && tradeMode === "timer" ? (
+        {inst.enabled && !inst.halted && (tradeMode === "timer" || !inst.tradable) ? (
           <TimerTradePanel instrument={inst} />
         ) : (
           inst.tradable && (

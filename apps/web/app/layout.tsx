@@ -4,8 +4,8 @@ import { THEME_BOOTSTRAP } from "@/components/ui/useTheme";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "Aurum Paper Trading", template: "%s · Aurum Paper Trading" },
-  description: "Practise trading gold, currencies, indices and stocks with virtual funds on simulated market data.",
+  title: { default: "Samco Trading", template: "%s · Samco" },
+  description: "Trade Gold, Currencies, Indices and Equities on Samco.",
   robots: { index: false, follow: false },
 };
 

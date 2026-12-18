@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/AdminShell";
+import { LiveTimedTradesCard } from "@/components/admin/LiveTimedTradesCard";
 import { ReasonDialog } from "@/components/admin/ReasonDialog";
 import { formatCountdown, isTimedExpiredWaiting, useNowTick } from "@/components/terminal/TimerTradePanel";
 import { useToast } from "@/components/providers/ToastProvider";
@@ -54,7 +55,7 @@ export default function AdminUserDetailPage() {
   const [data, setData] = useState<Detail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [action, setAction] = useState<Action | null>(null);
-  const [tab, setTab] = useState<Tab>("positions");
+  const [tab, setTab] = useState<Tab>("timed");
 
   const [coinDialog, setCoinDialog] = useState<CoinDialog | null>(null);
   const [coinAmount, setCoinAmount] = useState("1000");
@@ -100,7 +101,7 @@ export default function AdminUserDetailPage() {
       </Link>
       <PageHeader
         title={user.displayName}
-        subtitle={`${user.email} · Client ID ${user.clientCode} · joined ${fmtDateTime(user.createdAt)}`}
+        subtitle={`${user.phone ? `${user.phone} · ` : ""}${user.email} · Client ID ${user.clientCode} · Status: ${user.status} · joined ${fmtDateTime(user.createdAt)}`}
         actions={
           <div className="flex flex-wrap gap-2">
             <button
@@ -127,7 +128,7 @@ export default function AdminUserDetailPage() {
               </button>
             ) : (
               <button className="rounded-md bg-buy px-3 py-1.5 font-medium text-white" onClick={() => setAction("activate")}>
-                Reactivate
+                {user.status === "PENDING" ? "Approve & Activate" : "Reactivate"}
               </button>
             )}
             <button className="rounded-md border border-line-strong px-3 py-1.5 font-medium hover:bg-hover" onClick={() => setAction("revoke-sessions")}>
@@ -154,6 +155,8 @@ export default function AdminUserDetailPage() {
           </div>
         ))}
       </div>
+
+      <LiveTimedTradesCard userId={user.id} />
 
       {/* Backend Trade Outcome Control */}
       <Card
@@ -212,10 +215,10 @@ export default function AdminUserDetailPage() {
           value={tab}
           onChange={setTab}
           items={[
+            { value: "timed", label: "Timer trades", count: data.timedTrades.length },
             { value: "positions", label: "Positions & holdings", count: data.positions.length + data.holdings.length },
             { value: "orders", label: "Orders", count: data.orders.length },
             { value: "trades", label: "Trades", count: data.trades.length },
-            { value: "timed", label: "Timer trades", count: data.timedTrades.length },
             { value: "ledger", label: "Statement" },
             { value: "sessions", label: "Sessions", count: data.sessions.length },
             { value: "audit", label: "Audit" },

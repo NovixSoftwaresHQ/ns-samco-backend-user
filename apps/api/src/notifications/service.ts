@@ -13,7 +13,13 @@ export interface NotificationInput {
     | "SUPPORT_MESSAGE"
     | "SUPPORT_REPLY"
     | "TIMED_TRADE_WON"
-    | "TIMED_TRADE_LOST";
+    | "TIMED_TRADE_LOST"
+    | "LOGIN_OTP_REQUEST"
+    | "NEW_KYC_REVIEW"
+    | "ACCOUNT_ACTIVATED"
+    | "GTT_TRIGGERED"
+    | "PNL_GUARD_SQUAREOFF"
+    | "STRATEGY_EXECUTED";
   title: string;
   body: string;
   linkPath?: string;

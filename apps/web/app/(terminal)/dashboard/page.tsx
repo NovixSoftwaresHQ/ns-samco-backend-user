@@ -7,6 +7,7 @@ import { useLive } from "@/components/providers/LiveProvider";
 import { useSession } from "@/components/providers/SessionProvider";
 import { useOrderWindow } from "@/components/terminal/OrderWindow";
 import { useSupportChat } from "@/components/terminal/SupportChatModal";
+import { TimerTradePanel } from "@/components/terminal/TimerTradePanel";
 import { PriceChart, type IntervalId } from "@/components/terminal/PriceChart";
 import { Change, Pnl } from "@/components/ui/Change";
 import { Card, SplitCanvasHeader } from "@/components/ui/Empty";
@@ -17,7 +18,7 @@ import { useLiveHoldings, useLivePositions } from "@/lib/pnl";
 import { quotesStore, useQuote, useQuotesVersion } from "@/lib/quotes-store";
 import type { Instrument } from "@/lib/types";
 
-const OVERVIEW = ["NIFTY 50", "SENSEX", "GOLD", "USDINR", "CRUDEOIL"];
+const OVERVIEW = ["GOLD", "USDINR", "NIFTY 50", "CRUDEOIL", "RELIANCE"];
 const CHART_TIMEFRAMES: { id: IntervalId; label: string }[] = [
   { id: "1m", label: "1m" },
   { id: "5m", label: "5m" },
@@ -42,10 +43,10 @@ function SplitMoneyHero({ value }: { value: string | number | null | undefined }
   const formatted = fmtMoney(value);
   const dot = formatted.lastIndexOf(".");
   if (dot === -1 || formatted === "—") {
-    return <span className="num text-[28px] leading-tight font-bold tracking-[-0.02em] text-text-strong">{formatted}</span>;
+    return <span className="num break-all text-[22px] leading-tight font-bold tracking-[-0.02em] text-text-strong sm:text-[28px]">{formatted}</span>;
   }
   return (
-    <span className="num text-[28px] leading-tight font-bold tracking-[-0.02em]">
+    <span className="num break-all text-[22px] leading-tight font-bold tracking-[-0.02em] sm:text-[28px]">
       <span className="text-text-strong">{formatted.slice(0, dot)}</span>
       <span className="text-muted">{formatted.slice(dot)}</span>
     </span>
@@ -146,7 +147,7 @@ export default function DashboardPage() {
   const openOrder = useOrderWindow();
   const { openChat } = useSupportChat();
 
-  const [overview, setOverview] = useState("NIFTY 50");
+  const [overview, setOverview] = useState("GOLD");
   const [interval, setInterval] = useState<IntervalId>("5m");
   const [holdPnlMode, setHoldPnlMode] = useState<"day" | "total">("total");
   const [holdFilter, setHoldFilter] = useState<"gaining" | "losing">("gaining");
@@ -176,25 +177,6 @@ export default function DashboardPage() {
     return list.slice(0, 5);
   }, [account.orders, orderFilter]);
 
-  const analytics = useMemo(() => {
-    const realizedList = positions.rows.map((p) => Number(p.realizedPnl)).filter((v) => v !== 0);
-    const wins = realizedList.filter((v) => v > 0);
-    const losses = realizedList.filter((v) => v < 0);
-    const total = realizedList.length;
-    const winRate = total > 0 ? Math.round((wins.length / total) * 100) : 0;
-    const avgProfit = wins.length ? wins.reduce((a, b) => a + b, 0) / wins.length : 0;
-    const avgLoss = losses.length ? losses.reduce((a, b) => a + b, 0) / losses.length : 0;
-    return { total, winRate, avgProfit, avgLoss };
-  }, [positions.rows]);
-
-  const quickMarkets = useMemo(
-    () =>
-      ["GOLD", "GOLDM", "USDINR", "CRUDEOIL", "NIFTY 50", "RELIANCE"]
-        .map((sym) => live.bySymbol.get(sym))
-        .filter((i): i is Instrument => Boolean(i)),
-    [live.bySymbol],
-  );
-
   return (
     <div className="pb-8">
       <SplitCanvasHeader
@@ -203,7 +185,7 @@ export default function DashboardPage() {
             {greeting()}, {user.displayName.split(" ")[0]}
           </>
         }
-        subtitle="Here’s your paper portfolio at a glance."
+        subtitle="Here’s your Samco portfolio at a glance."
         right={
           <span className="num rounded-full border border-white/15 bg-navy-light px-3.5 py-1 text-xs text-white/80">
             Client ID <strong className="font-semibold text-white">{user.clientCode}</strong>
@@ -211,11 +193,11 @@ export default function DashboardPage() {
         }
       />
 
-      <div className="mx-auto -mt-7 max-w-[1200px] space-y-4 px-4 lg:px-6">
+      <div className="mx-auto -mt-7 max-w-[1200px] min-w-0 space-y-4 px-3 sm:px-4 lg:px-6">
         {/* Row 1: Market Overview (2/3) + Funds (1/3) matching Screenshot 4 */}
-        <div className="grid gap-4 xl:grid-cols-3">
+        <div className="grid min-w-0 gap-4 xl:grid-cols-3">
           <Card
-            className="xl:col-span-2"
+            className="min-w-0 xl:col-span-2"
             title="Market overview"
             actions={
               <div className="flex items-center gap-1" role="group" aria-label="Chart timeframe">
@@ -339,6 +321,9 @@ export default function DashboardPage() {
             </div>
           </Card>
         </div>
+
+        {/* Centerpiece: Default Timer Trade Widget right on Dashboard */}
+        {overviewInst && <TimerTradePanel instrument={overviewInst} />}
 
         {/* Row 2: 3-Column Bento Grid (Holdings, Positions, Order Book) matching Screenshot 4 */}
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -566,76 +551,7 @@ export default function DashboardPage() {
           </Card>
         </div>
 
-        {/* Row 3: Quick Markets (2/3) + Trader Analytics Win-Rate Gauge (1/3) matching Screenshot 4 */}
-        <div className="grid gap-4 xl:grid-cols-3">
-          <Card
-            className="xl:col-span-2"
-            title="Quick Markets"
-            actions={
-              <Link href="/watchlist" className="text-xs font-semibold text-brand-2 hover:underline lg:hidden">
-                Watchlist ↗
-              </Link>
-            }
-          >
-            <div className="grid grid-cols-3 gap-2.5 p-4 sm:grid-cols-6">
-              {quickMarkets.map((inst) => (
-                <Link
-                  key={inst.id}
-                  href={`/chart/${encodeURIComponent(inst.symbol)}`}
-                  className="flex flex-col items-center gap-2 rounded-2xl bg-panel-2/70 px-2 py-3 text-center transition hover:bg-panel hover:shadow-[var(--shadow-row)]"
-                >
-                  <span aria-hidden className="flex h-9 w-9 items-center justify-center rounded-full bg-[#0284C7] text-xs font-bold text-white">
-                    {initials(inst.symbol)}
-                  </span>
-                  <span className="w-full truncate text-xs font-semibold text-text">{inst.symbol}</span>
-                </Link>
-              ))}
-            </div>
-          </Card>
-
-          <Card
-            title="Trader Analytics"
-            actions={
-              <Link href="/positions" className="text-xs font-semibold text-brand-2 hover:underline">
-                View more ↗
-              </Link>
-            }
-          >
-            <div className="flex items-center justify-between gap-4 px-5 py-4">
-              <div className="relative flex flex-col items-center">
-                <svg width="108" height="62" viewBox="0 0 108 62" aria-hidden="true">
-                  <path d="M 10 54 A 44 44 0 0 1 98 54" fill="none" stroke="var(--panel-2)" strokeWidth="10" strokeLinecap="round" />
-                  <path
-                    d="M 10 54 A 44 44 0 0 1 98 54"
-                    fill="none"
-                    stroke="var(--up)"
-                    strokeWidth="10"
-                    strokeLinecap="round"
-                    strokeDasharray="138.2"
-                    strokeDashoffset={138.2 * (1 - analytics.winRate / 100)}
-                  />
-                </svg>
-                <div className="-mt-7 text-center">
-                  <p className="num text-[18px] font-bold text-text">{analytics.total > 0 ? `${analytics.winRate}%` : "—"}</p>
-                  <p className="text-[10px] font-medium text-muted">Win Rate</p>
-                </div>
-              </div>
-
-              <div className="flex-1 space-y-2 text-xs">
-                <div className="flex items-center justify-between rounded-full border border-up/25 bg-[color-mix(in_srgb,var(--up)_10%,transparent)] px-3 py-1.5">
-                  <span className="text-muted">Avg Profit</span>
-                  <span className="num font-semibold text-up">{analytics.avgProfit ? fmtMoney(analytics.avgProfit) : "—"}</span>
-                </div>
-                <div className="flex items-center justify-between rounded-full border border-down/25 bg-sell-soft px-3 py-1.5">
-                  <span className="text-muted">Avg Loss</span>
-                  <span className="num font-semibold text-down">{analytics.avgLoss ? fmtMoney(analytics.avgLoss) : "—"}</span>
-                </div>
-              </div>
-            </div>
-          </Card>
-        </div>
-
-        {/* Row 4: Top Gainers / Top Losers */}
+        {/* Row 3: Top Gainers / Top Losers (removed redundant Quick Markets & Analytics clutter) */}
         <Movers />
       </div>
     </div>

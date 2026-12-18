@@ -9,6 +9,8 @@ import { attachRealtime } from "./realtime/socket.ts";
 import { OrderMatcher } from "./trading/matcher.ts";
 import { TradingService } from "./trading/service.ts";
 import { TimedTradeService } from "./trading/timed.ts";
+import { GttService } from "./trading/gtt.ts";
+import { GuardService } from "./trading/guards.ts";
 
 export interface Runtime {
   server: HttpServer;
@@ -18,6 +20,8 @@ export interface Runtime {
   matcher: OrderMatcher;
   alerts: AlertService;
   timed: TimedTradeService;
+  gtt: GttService;
+  guards: GuardService;
   stop: () => Promise<void>;
 }
 
@@ -32,8 +36,12 @@ export async function startRuntime(options: { port?: number; autoTick?: boolean 
   await alerts.start();
   const timed = new TimedTradeService(engine);
   timed.start();
+  const gtt = new GttService(engine, trading);
+  gtt.start();
+  const guards = new GuardService(engine, trading);
+  guards.start();
 
-  const app = createApp({ engine, trading, matcher, alerts, timed });
+  const app = createApp({ engine, trading, matcher, alerts, timed, gtt });
   const server = createServer(app);
   const io = attachRealtime(server, engine);
   await new Promise<void>((resolve) => server.listen(options.port ?? config.API_PORT, resolve));
@@ -46,11 +54,15 @@ export async function startRuntime(options: { port?: number; autoTick?: boolean 
     matcher,
     alerts,
     timed,
+    gtt,
+    guards,
     stop: async () => {
       engine.stop();
       matcher.stop();
       alerts.stop();
       timed.stop();
+      gtt.stop();
+      guards.stop();
       await io.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },

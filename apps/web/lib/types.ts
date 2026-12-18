@@ -5,18 +5,23 @@ export type TradeOutcomeMode = "INHERIT" | "NORMAL" | "WIN" | "LOSS";
 export interface User {
   id: string;
   email: string;
+  phone?: string | null;
   displayName: string;
   clientCode: string;
   role: Role;
-  status: "ACTIVE" | "SUSPENDED";
+  status: "ACTIVE" | "PENDING" | "SUSPENDED";
   tradeOutcomeMode?: TradeOutcomeMode;
   tradeOutcomeAmount?: string;
+  blockedSegments?: Segment[];
+  pnlGuardEnabled?: boolean;
+  pnlGuardProfit?: string | null;
+  pnlGuardLoss?: string | null;
   createdAt: string;
   lastLoginAt: string | null;
 }
 
 export type Segment = "EQUITY" | "COMMODITY" | "CURRENCY" | "INDEX";
-export type Product = "MIS" | "CNC" | "NRML";
+export type Product = "MIS" | "CNC" | "NRML" | "MTF";
 export type OrderType = "MARKET" | "LIMIT" | "SL" | "SLM";
 export type Side = "BUY" | "SELL";
 export type OrderStatus = "OPEN" | "TRIGGER_PENDING" | "COMPLETE" | "CANCELLED" | "REJECTED";
@@ -245,4 +250,61 @@ export interface TimedTrade {
   openedAt: string;
   expiresAt: string;
   settledAt: string | null;
+}
+
+export interface GttOrder {
+  id: string;
+  instrumentId: string;
+  symbol: string | null;
+  side: Side;
+  product: Product;
+  quantity: number;
+  triggerPrice: string;
+  targetPrice: string | null;
+  stopLossPrice: string | null;
+  trailingSlStep: string | null;
+  otoLimitPrice: string | null;
+  status: "ACTIVE" | "TRIGGERED" | "CANCELLED";
+  triggeredReason: string | null;
+  createdAt: string;
+  triggeredAt: string | null;
+}
+
+export interface OptionChainRow {
+  strike: number;
+  isAtm: boolean;
+  callLtp: number;
+  putLtp: number;
+  callDelta: number;
+  putDelta: number;
+  callOi: number;
+  putOi: number;
+}
+
+export interface StrategyLeg {
+  optionType: "CE" | "PE";
+  side: "BUY" | "SELL";
+  strike: number;
+  ltp: number;
+  lots: number;
+}
+
+export interface OptionStrategyItem {
+  id: string;
+  instrumentId: string;
+  underlyingSymbol: string;
+  strategyName: string;
+  outlook: string;
+  riskLevel: string;
+  lots: number;
+  entrySpot: string;
+  exitSpot: string | null;
+  marginRequired: string;
+  maxProfit: string;
+  maxLoss: string;
+  legs: StrategyLeg[];
+  pnl: string;
+  status: "OPEN" | "CLOSED";
+  openedAt: string;
+  closedAt: string | null;
 }

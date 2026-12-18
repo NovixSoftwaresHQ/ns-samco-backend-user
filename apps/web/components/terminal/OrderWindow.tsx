@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api, ApiError, errorMessage, newIdempotencyKey } from "@/lib/api";
 import { fmt, fmtMoney, fmtPct, tickDecimals } from "@/lib/format";
 import { useQuote } from "@/lib/quotes-store";
-import type { Depth, Instrument, Order, OrderType, Product, Quote, Side } from "@/lib/types";
+import type { Depth, Instrument, Order, OrderType, Product, Quote, Side, TimedTrade } from "@/lib/types";
 import { useAccount } from "../providers/AccountProvider";
 import { useLive } from "../providers/LiveProvider";
 import { useToast } from "../providers/ToastProvider";
@@ -69,6 +69,16 @@ function initials(symbol: string): string {
   return clean.slice(0, 2) || symbol.slice(0, 2);
 }
 
+const TIMED_DURATIONS = [
+  { sec: 30, label: "30s" },
+  { sec: 60, label: "1m" },
+  { sec: 180, label: "3m" },
+  { sec: 300, label: "5m" },
+  { sec: 900, label: "15m" },
+] as const;
+
+const TIMED_STAKES = ["100", "500", "1000", "5000"] as const;
+
 function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => void }) {
   const live = useLive();
   const account = useAccount();
@@ -78,7 +88,18 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
   const quote = useQuote(ticket.instrumentId);
   const modify = ticket.modify;
 
-  const products: Product[] = inst?.segment === "EQUITY" ? ["MIS", "CNC"] : ["MIS", "NRML"];
+  const [mode, setMode] = useState<"timer" | "standard" | "gtt">(modify ? "standard" : "timer");
+  const [durationSec, setDurationSec] = useState<number>(60);
+  const [stake, setStake] = useState<string>("500");
+
+  // GTT / Target + Stop-Loss / Trailing SL / OTO fields
+  const [gttTrigger, setGttTrigger] = useState<string>(quote?.ltp ?? "");
+  const [gttTarget, setGttTarget] = useState<string>("");
+  const [gttSl, setGttSl] = useState<string>("");
+  const [gttTrailStep, setGttTrailStep] = useState<string>("");
+  const [gttOtoLimit, setGttOtoLimit] = useState<string>("");
+
+  const products: Product[] = inst?.segment === "EQUITY" ? ["MIS", "CNC", "MTF"] : ["MIS", "NRML"];
   const [side, setSide] = useState<Side>(modify?.side ?? ticket.side);
   const [product, setProduct] = useState<Product>(modify?.product ?? ticket.product ?? products[0]!);
   const [orderType, setOrderType] = useState<OrderType>(modify?.orderType ?? ticket.orderType ?? "MARKET");
@@ -124,19 +145,24 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
 
   const position = useMemo(() => {
     if (!inst) return 0;
-    if (product === "CNC") return account.holdings.find((h) => h.instrumentId === inst.id)?.quantity ?? 0;
+    if (product === "CNC" || product === "MTF") {
+      return account.positions.find((p) => p.instrumentId === inst.id && p.product === product)?.netQuantity ?? 0;
+    }
     return account.positions.find((p) => p.instrumentId === inst.id && p.product === product)?.netQuantity ?? 0;
-  }, [account.holdings, account.positions, inst, product]);
+  }, [account.positions, inst, product]);
 
   const qtyNum = Number(quantity);
   const qtyValid = Number.isInteger(qtyNum) && qtyNum >= 1 && (!inst || qtyNum <= inst.maxQuantity);
   const refPrice = orderType === "MARKET" ? Number(quote?.ltp ?? 0) : orderType === "SLM" ? Number(trigger || 0) : Number(price || 0);
-  const bps = !inst ? 0 : product === "CNC" ? 10000 : product === "MIS" ? inst.marginIntradayBps : inst.marginCarryBps;
+  const bps = !inst ? 0 : product === "CNC" ? 10000 : product === "MTF" ? 2500 : product === "MIS" ? inst.marginIntradayBps : inst.marginCarryBps;
   const signed = side === "BUY" ? qtyNum : -qtyNum;
   const incremental = qtyValid ? Math.max(0, Math.abs(position + signed) - Math.abs(position)) : 0;
   const margin = incremental * refPrice * Number(inst?.multiplier ?? 1) * (bps / 10000);
   const orderValue = qtyValid ? qtyNum * refPrice * Number(inst?.multiplier ?? 1) : 0;
   const available = Number(account.funds?.availableMargin ?? 0);
+  const stakeNum = Number(stake);
+  const stakeValid = Number.isFinite(stakeNum) && stakeNum >= 100;
+  const estTimedProfit = stakeValid ? stakeNum * 0.85 : 0;
 
   function stepQty(delta: number) {
     if (!inst) return;
@@ -151,13 +177,99 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
     if (!qtyValid) return `Enter a whole quantity between 1 and ${inst.maxQuantity}`;
     if (needsPrice && (!price || !decimalsValid(price, inst.tickSize) || Number(price) <= 0)) return `Price must be a multiple of ${inst.tickSize}`;
     if (needsTrigger && (!trigger || !decimalsValid(trigger, inst.tickSize) || Number(trigger) <= 0)) return `Trigger price must be a multiple of ${inst.tickSize}`;
-    if (product === "CNC" && side === "SELL" && qtyNum > position) return position > 0 ? `You hold only ${position} shares` : "You have no delivery holdings to sell";
+    if ((product === "CNC" || product === "MTF") && side === "SELL" && qtyNum > position) {
+      return position > 0 ? `You hold only ${position} shares` : `You have no ${product === "MTF" ? "MTF" : "delivery"} holdings to sell`;
+    }
     return null;
   }
 
   async function submit(e?: React.FormEvent) {
     e?.preventDefault();
     if (!inst) return;
+    if (mode === "timer" && !modify) {
+      if (!inst.enabled) {
+        setError(`${inst.symbol} is currently disabled`);
+        return;
+      }
+      if (inst.halted) {
+        setError(`Trading in ${inst.symbol} is currently halted`);
+        return;
+      }
+      if (!stakeValid) {
+        setError("Minimum timer trade stake is ₹100.00");
+        return;
+      }
+      if (available < stakeNum) {
+        setError(`Insufficient funds: available ${fmtMoney(available)}`);
+        return;
+      }
+      setSubmitting(true);
+      setError(null);
+      try {
+        const { timedTrade } = await api<{ timedTrade: TimedTrade }>("/timed-trades", {
+          method: "POST",
+          body: {
+            instrumentId: inst.id,
+            side,
+            durationSec,
+            stake: stakeNum.toFixed(2),
+          },
+        });
+        await account.refresh(["timed", "funds"]);
+        toast({
+          tone: "info",
+          title: `${inst.symbol} timer started (${durationSec >= 60 ? `${durationSec / 60}m` : `${durationSec}s`})`,
+          body: `${side === "BUY" ? "Buy · Up" : "Sell · Down"} · ₹${fmt(timedTrade.stake, 2)} @ ₹${fmt(timedTrade.entryPrice, inst.displayDecimals)}`,
+        });
+        onClose();
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (mode === "gtt" && !modify) {
+      if (!inst.tradable) {
+        setError(`${inst.symbol} is an index`);
+        return;
+      }
+      if (!qtyValid) {
+        setError("Enter a valid whole quantity");
+        return;
+      }
+      if (!gttTrigger && !gttTarget && !gttSl) {
+        setError("Enter a trigger price, target, or stop-loss");
+        return;
+      }
+      setSubmitting(true);
+      setError(null);
+      try {
+        await api("/gtt", {
+          method: "POST",
+          body: {
+            instrumentId: inst.id,
+            side,
+            product,
+            quantity: qtyNum,
+            triggerPrice: gttTrigger || quote?.ltp || "1",
+            targetPrice: gttTarget.trim() || null,
+            stopLossPrice: gttSl.trim() || null,
+            trailingSlStep: gttTrailStep.trim() || null,
+            otoLimitPrice: gttOtoLimit.trim() || null,
+          },
+        });
+        toast({ tone: "success", title: `GTT / OTO created · ${inst.symbol}`, body: `${side} ${qtyNum} (${product})` });
+        onClose();
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const problem = validate();
     if (problem) {
       setError(problem);
@@ -248,7 +360,7 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
                         onClick={() => setSide(s)}
                         className={`text-[18px] font-bold transition ${active ? "text-white" : "text-white/45 hover:text-white/80"}`}
                       >
-                        {s === "BUY" ? "Buy" : "Sell"}
+                        {mode === "timer" ? (s === "BUY" ? "Buy · Up" : "Sell · Down") : s === "BUY" ? "Buy" : "Sell"}
                       </button>
                     );
                   })
@@ -266,8 +378,56 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
 
             <div className="mt-3 flex items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="rounded-full bg-white px-4 py-1 text-xs font-semibold text-[#0A1128] shadow-xs">Normal Order</span>
+                {!modify && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setMode("timer");
+                      }}
+                      className={`rounded-full px-3.5 py-1 text-xs font-semibold transition ${
+                        mode === "timer" ? "bg-white text-[#0A1128] shadow-xs" : "bg-white/10 text-white/80 hover:bg-white/15"
+                      }`}
+                    >
+                      Timer (Up / Down)
+                    </button>
+                    {inst.tradable && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            setMode("standard");
+                          }}
+                          className={`rounded-full px-3.5 py-1 text-xs font-semibold transition ${
+                            mode === "standard" ? "bg-white text-[#0A1128] shadow-xs" : "bg-white/10 text-white/80 hover:bg-white/15"
+                          }`}
+                        >
+                          Standard Order
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setError(null);
+                            if (!gttTrigger && quote) setGttTrigger(quote.ltp);
+                            setMode("gtt");
+                          }}
+                          className={`rounded-full px-3.5 py-1 text-xs font-semibold transition ${
+                            mode === "gtt" ? "bg-white text-[#0A1128] shadow-xs" : "bg-white/10 text-white/80 hover:bg-white/15"
+                          }`}
+                        >
+                          GTT / OTO
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+                {modify && (
+                  <span className="rounded-full bg-white px-4 py-1 text-xs font-semibold text-[#0A1128] shadow-xs">Normal Order</span>
+                )}
                 {!modify &&
+                  mode === "standard" &&
                   (["DAY", "IOC"] as const).map((v) => {
                     const active = validity === v;
                     const disabled = orderType === "SL" || orderType === "SLM";
@@ -330,6 +490,209 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
           </div>
 
           {/* Body on Cool Alabaster canvas */}
+          {mode === "timer" && !modify ? (
+            <div className="space-y-4 px-4 pt-4 pb-4">
+              <div>
+                <p className="mb-1.5 text-[11px] font-medium text-muted">Expiry Timer</p>
+                <div className="flex flex-wrap gap-2">
+                  {TIMED_DURATIONS.map((d) => (
+                    <button
+                      key={d.sec}
+                      type="button"
+                      onClick={() => setDurationSec(d.sec)}
+                      className={`num rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                        durationSec === d.sec
+                          ? isBuy
+                            ? "bg-cta-buy text-white shadow-xs"
+                            : "bg-sell text-white shadow-xs"
+                          : "border border-line bg-panel text-text hover:bg-hover"
+                      }`}
+                    >
+                      {d.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-muted">Stake Amount (Min ₹100)</span>
+                  <span className="num font-semibold text-up">Est. Profit +₹{fmt(estTimedProfit, 2)} (+85%)</span>
+                </div>
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {TIMED_STAKES.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setStake(preset)}
+                      className={`num rounded-full px-3 py-1 text-xs font-semibold transition ${
+                        stake === preset ? "bg-cta-buy text-white shadow-xs" : "bg-pill-idle text-pill-idle-text hover:text-text"
+                      }`}
+                    >
+                      ₹{Number(preset).toLocaleString("en-IN")}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2 rounded-2xl border border-line bg-panel-2 px-3.5 py-2.5 transition focus-within:border-brand-2 focus-within:bg-panel">
+                  <span className="text-sm font-semibold text-muted">₹</span>
+                  <input
+                    type="number"
+                    min={100}
+                    step="any"
+                    value={stake}
+                    onChange={(e) => {
+                      setError(null);
+                      setStake(e.target.value);
+                    }}
+                    placeholder="Min ₹100"
+                    className="num w-full bg-transparent text-[15px] font-semibold text-text outline-none"
+                  />
+                </div>
+              </div>
+
+              {error && (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-sell-soft px-3.5 py-2.5 text-xs font-semibold text-down">
+                  <span>{error}</span>
+                  {error.toLowerCase().includes("insufficient") && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        openChat("low-balance");
+                      }}
+                      className="rounded-full bg-cta-buy px-3 py-1 text-[11px] font-semibold text-white"
+                    >
+                      + Deposit
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="pt-1">
+                <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-line-strong" />
+                <div className="rounded-2xl border border-line bg-panel px-4 py-3 shadow-[var(--shadow-card)]">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted">Stake Required</span>
+                    <SplitMoney value={stakeValid ? stakeNum : 0} className="font-bold text-text-strong" />
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between text-xs">
+                    <span className="text-muted">Funds Available</span>
+                    <span className={`num font-bold ${stakeValid && available < stakeNum ? "text-down" : "text-text-strong"}`}>
+                      <SplitMoney value={available} />
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {inst.halted && <p className="rounded-xl bg-sell-soft px-3 py-2 text-xs font-medium text-sell">Trading in {inst.symbol} is currently halted.</p>}
+
+              <button
+                type="submit"
+                disabled={submitting || !inst.enabled || inst.halted || !quote}
+                className={`w-full rounded-full py-3 text-[14px] font-semibold text-white shadow-sm transition disabled:opacity-60 ${
+                  isBuy ? "bg-up hover:brightness-110" : "bg-sell hover:brightness-110"
+                }`}
+              >
+                {submitting ? "Starting…" : isBuy ? "Buy · Up" : "Sell · Down"}
+              </button>
+            </div>
+          ) : mode === "gtt" && !modify ? (
+            <div className="space-y-3 px-4 pt-3.5 pb-4">
+              <div className="flex flex-wrap gap-2">
+                {products.map((p) => {
+                  const active = product === p;
+                  return (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setProduct(p)}
+                      className={`rounded-full px-3.5 py-1 text-xs font-semibold transition ${
+                        active ? "bg-cta-buy text-white" : "border border-line bg-panel text-text"
+                      }`}
+                    >
+                      {p === "MIS" ? "Intraday" : p === "CNC" ? "Delivery" : p === "MTF" ? "MTF (75%)" : "Carry fwd"}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-muted">Qty</span>
+                  <input
+                    type="number"
+                    min={1}
+                    value={quantity}
+                    onChange={(e) => setQuantity(e.target.value)}
+                    className="num w-full rounded-xl bg-panel-2 px-3 py-2 text-sm font-semibold text-text outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-muted">Trigger Price (₹)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={gttTrigger}
+                    onChange={(e) => setGttTrigger(e.target.value)}
+                    placeholder={quote?.ltp ?? ""}
+                    className="num w-full rounded-xl bg-panel-2 px-3 py-2 text-sm font-semibold text-text outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-muted">Target Price (Optional)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={gttTarget}
+                    onChange={(e) => setGttTarget(e.target.value)}
+                    placeholder="Take profit"
+                    className="num w-full rounded-xl bg-panel-2 px-3 py-2 text-sm font-semibold text-text outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-muted">Stop-Loss (Optional)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={gttSl}
+                    onChange={(e) => setGttSl(e.target.value)}
+                    placeholder="Stop loss"
+                    className="num w-full rounded-xl bg-panel-2 px-3 py-2 text-sm font-semibold text-text outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-muted">Trailing SL Step (₹)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={gttTrailStep}
+                    onChange={(e) => setGttTrailStep(e.target.value)}
+                    placeholder="e.g. 5"
+                    className="num w-full rounded-xl bg-panel-2 px-3 py-2 text-sm font-semibold text-text outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-[11px] text-muted">OTO Child Limit (₹)</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={gttOtoLimit}
+                    onChange={(e) => setGttOtoLimit(e.target.value)}
+                    placeholder="Auto exit limit"
+                    className="num w-full rounded-xl bg-panel-2 px-3 py-2 text-sm font-semibold text-text outline-none"
+                  />
+                </label>
+              </div>
+              {error && <p className="rounded-xl bg-sell-soft px-3 py-2 text-xs font-semibold text-down">{error}</p>}
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full rounded-full bg-cta-buy py-3 text-[14px] font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
+              >
+                {submitting ? "Saving…" : "Place GTT / OTO Order"}
+              </button>
+            </div>
+          ) : (
           <div className="space-y-3.5 px-4 pt-3.5 pb-4">
             {/* Product full-pill toggles */}
             <fieldset disabled={Boolean(modify)}>
@@ -349,7 +712,7 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
                       }`}
                     >
                       <input type="radio" name="product" className="sr-only" checked={active} onChange={() => setProduct(p)} />
-                      {p === "MIS" ? "Intraday" : p === "CNC" ? "Delivery" : "Carry forward"}
+                      {p === "MIS" ? "Intraday" : p === "CNC" ? "Delivery" : p === "MTF" ? "MTF (75%)" : "Carry forward"}
                     </label>
                   );
                 })}
@@ -552,6 +915,7 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
               {submitting ? "Placing…" : modify ? "Modify" : isBuy ? "Buy" : "Sell"}
             </button>
           </div>
+          )}
         </form>
       </div>
     </div>

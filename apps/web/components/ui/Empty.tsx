@@ -24,9 +24,9 @@ export function Spinner({ label = "Loading" }: { label?: string }) {
 
 export function Card({ title, actions, children, className = "" }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <section className={`overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel shadow-[var(--shadow-card)] ${className}`}>
+    <section className={`min-w-0 overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel shadow-[var(--shadow-card)] ${className}`}>
       {(title || actions) && (
-        <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 sm:px-5 sm:py-3.5">
           {title && <h2 className="text-[15px] font-semibold tracking-tight text-text">{title}</h2>}
           {actions}
         </header>
@@ -38,7 +38,7 @@ export function Card({ title, actions, children, className = "" }: { title?: Rea
 
 export function Tabs<T extends string>({ value, onChange, items, label }: { value: T; onChange: (v: T) => void; items: { value: T; label: string; count?: number }[]; label: string }) {
   return (
-    <div role="tablist" aria-label={label} className="flex flex-wrap gap-2 overflow-x-auto border-b border-line px-4 py-3">
+    <div role="tablist" aria-label={label} className="scroll-thin flex flex-nowrap gap-2 overflow-x-auto border-b border-line px-3 py-2.5 sm:px-4 sm:py-3">
       {items.map((it) => {
         const active = value === it.value;
         return (
@@ -47,7 +47,7 @@ export function Tabs<T extends string>({ value, onChange, items, label }: { valu
             role="tab"
             aria-selected={active}
             onClick={() => onChange(it.value)}
-            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[13px] font-medium whitespace-nowrap transition ${
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium whitespace-nowrap transition sm:px-4 sm:text-[13px] ${
               active ? "bg-cta-buy text-white shadow-xs" : "bg-pill-idle text-pill-idle-text hover:text-text"
             }`}
           >
@@ -75,9 +75,9 @@ export function SplitCanvasHeader({
   children?: ReactNode;
 }) {
   return (
-    <div className="bg-navy px-4 pt-3 pb-10 text-white lg:px-6">
-      <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-3">
-        <div>
+    <div className="overflow-hidden bg-navy px-3 pt-3 pb-10 text-white sm:px-4 lg:px-6">
+      <div className="mx-auto flex max-w-[1200px] min-w-0 flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="text-[18px] font-bold tracking-tight text-white">{title}</h1>
           {subtitle && <p className="mt-0.5 text-xs text-white/65">{subtitle}</p>}
         </div>
