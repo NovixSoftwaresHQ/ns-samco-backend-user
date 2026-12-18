@@ -43,7 +43,11 @@ export class OrderMatcher {
     this.trading.onOrderChanged = (o) => this.onOrderChanged(o);
     this.engine.on("tick", this.onTick);
     await this.trading.expireStaleDayOrders();
-    this.expiryTimer = setInterval(() => void this.trading.expireStaleDayOrders().catch((e) => console.error("order expiry failed", e)), 60_000);
+    this.expiryTimer = setInterval(() => {
+      if (!this.engine.isDbIdle) {
+        void this.trading.expireStaleDayOrders().catch((e) => console.error("order expiry failed", e));
+      }
+    }, 60_000);
     this.expiryTimer.unref?.();
   }
 

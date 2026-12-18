@@ -388,7 +388,7 @@ export class TimedTradeService {
   }
 
   async settleExpired(): Promise<void> {
-    if (this.settling) return;
+    if (this.settling || this.engine.isDbIdle) return;
     this.settling = true;
     try {
       const [settings, due] = await Promise.all([

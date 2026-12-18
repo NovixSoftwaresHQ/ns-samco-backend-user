@@ -90,6 +90,10 @@ export function instrumentDto(i: InstrumentInfo) {
   };
 }
 
+const MINUTE_CANDLE_RETENTION_DAYS = Math.max(1, Number(process.env.CANDLE_1M_RETENTION_DAYS ?? 7) || 7);
+const MINUTE_CANDLE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const IDLE_GRACE_MS = Math.max(10_000, Number(process.env.ENGINE_IDLE_GRACE_MS ?? 60_000) || 60_000);
+
 /**
  * Market-wide price simulator. Every user sees the same prices; nothing here is
  * scoped to an individual user. Prices are persisted before they are published.
@@ -100,7 +104,13 @@ export class MarketEngine extends EventEmitter {
   private readonly quotes = new Map<string, LiveQuote>();
   private readonly gens = new Map<string, GenState>();
   private timer: NodeJS.Timeout | undefined;
+  private pruneTimer: NodeJS.Timeout | undefined;
   private ticking = false;
+  private lastActivityAt = Date.now();
+  private lastPrunedAt = 0;
+  private dbIdle = false;
+  private activeChecker: (() => Promise<boolean>) | undefined;
+  private checkingIdle = false;
   status: MarketStatus = "OPEN";
   lastTickAt: Date | null = null;
   lastTickError: string | null = null;
@@ -181,14 +191,60 @@ export class MarketEngine extends EventEmitter {
     this.instruments.clear();
     for (const i of sorted) this.instruments.set(i.id, i);
     if (options.autoTick !== false) {
+      void this.pruneOldMinuteCandles()
+        .then(() => { this.lastPrunedAt = Date.now(); })
+        .catch(() => undefined);
       this.timer = setInterval(() => void this.tick(), this.tickMs);
       this.timer.unref?.();
+      this.pruneTimer = setInterval(() => {
+        if (!this.dbIdle) {
+          void this.pruneOldMinuteCandles()
+            .then(() => { this.lastPrunedAt = Date.now(); })
+            .catch(() => undefined);
+        }
+      }, MINUTE_CANDLE_PRUNE_INTERVAL_MS);
+      this.pruneTimer.unref?.();
     }
+  }
+
+  /** Registers an async predicate returning true when active users or open background triggers need DB ticks. */
+  setActiveChecker(fn: () => Promise<boolean>): void {
+    this.activeChecker = fn;
+  }
+
+  /** Marks user/socket activity so DB persistence and live ticks resume immediately. */
+  touchActivity(): void {
+    this.lastActivityAt = Date.now();
+    if (this.dbIdle) {
+      this.dbIdle = false;
+      const now = Date.now();
+      for (const g of this.gens.values()) g.lastStepAt = now;
+      if (now - this.lastPrunedAt > MINUTE_CANDLE_PRUNE_INTERVAL_MS) {
+        this.lastPrunedAt = now;
+        void this.pruneOldMinuteCandles().catch(() => undefined);
+      }
+    }
+  }
+
+  get isDbIdle(): boolean {
+    return this.dbIdle;
   }
 
   stop(): void {
     if (this.timer) clearInterval(this.timer);
+    if (this.pruneTimer) clearInterval(this.pruneTimer);
     this.timer = undefined;
+    this.pruneTimer = undefined;
+  }
+
+  /** Deletes 1-minute candles older than the retention window while preserving daily (86400s) bars. */
+  async pruneOldMinuteCandles(retentionDays = MINUTE_CANDLE_RETENTION_DAYS): Promise<number> {
+    const days = Math.max(1, Math.trunc(retentionDays));
+    const result = await this.pool.query(
+      "DELETE FROM candles WHERE resolution = 60 AND bucket_start < NOW() - make_interval(days => $1)",
+      [days],
+    );
+    return result.rowCount ?? 0;
   }
 
   private toInfo(row: {
@@ -252,6 +308,27 @@ export class MarketEngine extends EventEmitter {
   /** One simulator step for every enabled, non-halted instrument. Persist, then publish. */
   async tick(now: Date = new Date()): Promise<void> {
     if (this.ticking || this.status !== "OPEN") return;
+    if (this.dbIdle) return;
+    if (
+      process.env.NODE_ENV !== "test" &&
+      this.activeChecker &&
+      now.getTime() - this.lastActivityAt > IDLE_GRACE_MS &&
+      !this.checkingIdle
+    ) {
+      this.checkingIdle = true;
+      try {
+        const active = await this.activeChecker();
+        if (!active) {
+          this.dbIdle = true;
+          return;
+        }
+        this.lastActivityAt = now.getTime();
+      } catch {
+        // Keep ticking if the check fails transiently.
+      } finally {
+        this.checkingIdle = false;
+      }
+    }
     this.ticking = true;
     try {
       const updated: LiveQuote[] = [];

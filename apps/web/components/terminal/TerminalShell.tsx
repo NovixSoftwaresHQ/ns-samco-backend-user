@@ -38,8 +38,8 @@ function DesktopSidebar() {
   return (
     <aside className="hidden w-[72px] shrink-0 flex-col items-center justify-between border-r border-white/10 bg-navy py-3 text-white lg:flex" aria-label="Sidebar navigation">
       <div className="flex w-full flex-col items-center gap-4">
-        <Link href="/dashboard" aria-label="Samco dashboard" className="flex h-10 w-10 items-center justify-center rounded-xl transition hover:bg-white/10">
-          <LogoMark size={30} />
+        <Link href="/dashboard" aria-label="Samco dashboard" className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/[0.06] ring-1 ring-white/10 transition hover:bg-white/10">
+          <LogoMark size={34} />
         </Link>
         <nav className="flex w-full flex-col items-center gap-1.5 px-1.5" aria-label="Primary">
           {NAV.map(({ href, label, Icon }) => {

@@ -6,6 +6,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: { default: "Samco Trading", template: "%s · Samco" },
   description: "Trade Gold, Currencies, Indices and Equities on Samco.",
+  icons: { icon: "/icon.png", apple: "/icon.png" },
   robots: { index: false, follow: false },
 };
 

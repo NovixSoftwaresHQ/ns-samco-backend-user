@@ -9,7 +9,7 @@ export function AuthShell({ title, subtitle, children }: { title: string; subtit
         <div aria-hidden className="absolute -top-32 -right-24 h-96 w-96 rounded-full bg-[#b7862c]/20 blur-3xl" />
         <div aria-hidden className="absolute -bottom-40 -left-20 h-96 w-96 rounded-full bg-[#1d4ed8]/25 blur-3xl" />
         <div className="relative flex items-center">
-          <Logo className="h-9 w-auto" />
+          <Logo className="scale-110 origin-left" />
         </div>
         <div className="relative max-w-md">
           <h1 className="text-3xl leading-tight font-semibold">Trade Gold, Currencies, Indices &amp; Stocks seamlessly.</h1>
@@ -34,7 +34,7 @@ export function AuthShell({ title, subtitle, children }: { title: string; subtit
       <main id="main" className="flex flex-1 items-center justify-center px-5 py-10">
         <div className="w-full max-w-[400px]">
           <div className="mb-8 flex items-center lg:hidden">
-            <Logo className="h-8 w-auto" />
+            <Logo />
           </div>
           <h2 className="text-2xl font-semibold tracking-tight">{title}</h2>
           <p className="mt-1 text-muted">{subtitle}</p>

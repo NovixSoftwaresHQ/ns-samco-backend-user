@@ -38,11 +38,13 @@ export function attachRealtime(server: HttpServer, engine: MarketEngine): Server
 
   io.on("connection", (socket) => {
     const session = socket.data.session as SessionUser;
+    engine.touchActivity();
     void socket.join(["market", `user:${session.userId}`, `session:${session.sessionId}`]);
     if (session.role === "ADMIN") void socket.join("admins");
     socket.emit("hello", { serverTime: new Date().toISOString(), marketStatus: engine.status });
     // Clients may not send anything except a ping; unknown events are ignored.
     socket.on("ping:client", (ack?: unknown) => {
+      engine.touchActivity();
       if (typeof ack === "function") (ack as (t: string) => void)(new Date().toISOString());
     });
   });

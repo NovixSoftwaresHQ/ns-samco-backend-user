@@ -1,4 +1,4 @@
-// Aurum Paper Trading — PostgreSQL schema.
+// Aurum Trading — PostgreSQL schema.
 // Conventions: UUID keys, timestamptz in UTC, NUMERIC(20,2) for virtual-fund amounts,
 // NUMERIC(24,8) for prices. Constraints Prisma cannot express (checks, partial indexes,
 // immutability triggers) live in the hand-written migration 0002_constraints.

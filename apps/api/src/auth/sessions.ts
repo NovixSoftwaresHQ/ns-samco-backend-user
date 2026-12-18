@@ -66,7 +66,7 @@ export function cookieOptions(expiresAt?: Date) {
   return {
     httpOnly: true,
     secure: config.COOKIE_SECURE,
-    sameSite: "lax" as const,
+    sameSite: (config.COOKIE_SECURE ? "none" : "lax") as "none" | "lax",
     path: "/",
     ...(expiresAt ? { expires: expiresAt } : {}),
   };

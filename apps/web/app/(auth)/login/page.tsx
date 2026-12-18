@@ -3,6 +3,7 @@
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { KycOnboarding } from "@/components/auth/KycOnboarding";
+import { Logo } from "@/components/ui/Logo";
 import { api, errorMessage } from "@/lib/api";
 import type { User } from "@/lib/types";
 
@@ -16,9 +17,8 @@ function safeNext(next: string | null, role: string): string {
 
 function SamcoWordmark() {
   return (
-    <div className="flex items-center">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src="/samco2.png" alt="Samco — The Wealthy Habit" className="h-9 w-auto object-contain sm:h-10" />
+    <div className="flex items-center text-white">
+      <Logo className="scale-110 origin-left" />
     </div>
   );
 }

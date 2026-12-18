@@ -1,6 +1,7 @@
 import cookieParser from "cookie-parser";
 import express, { type Express } from "express";
 import helmet from "helmet";
+import { config } from "./config.ts";
 import { adminRouter } from "./admin/routes.ts";
 import { alertsRouter } from "./alerts/routes.ts";
 import type { AlertService } from "./alerts/service.ts";
@@ -33,8 +34,8 @@ export interface AppDeps {
 export function createApp(deps: AppDeps): Express {
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", "loopback");
-  app.use(helmet());
+  app.set("trust proxy", config.NODE_ENV === "production" ? 1 : "loopback");
+  app.use(helmet({ crossOriginResourcePolicy: { policy: "cross-origin" } }));
   app.use(requestId);
   app.use(express.json({ limit: "32kb" }));
   app.use(cookieParser());
@@ -44,10 +45,14 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.get("/healthz", (_req, res) => {
-    res.json({ ok: true, marketStatus: deps.engine.status });
+    res.json({ ok: true, marketStatus: deps.engine.status, idle: deps.engine.isDbIdle });
   });
 
   const api = express.Router();
+  api.use((_req, _res, next) => {
+    deps.engine.touchActivity();
+    next();
+  });
   api.use(authenticate);
   api.use(csrfProtection);
   api.use("/auth", authRouter());

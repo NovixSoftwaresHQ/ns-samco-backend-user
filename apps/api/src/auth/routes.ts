@@ -59,7 +59,7 @@ const registerSchema = z
     email,
     password,
     displayName: z.string().trim().min(2, "Enter your name").max(80),
-    acceptTerms: z.literal(true, { error: "Please confirm you understand this is paper trading" }),
+    acceptTerms: z.literal(true, { error: "Please confirm you understand this is  trading" }),
   })
   .strict();
 

@@ -44,6 +44,17 @@ export async function startRuntime(options: { port?: number; autoTick?: boolean 
   const app = createApp({ engine, trading, matcher, alerts, timed, gtt });
   const server = createServer(app);
   const io = attachRealtime(server, engine);
+  engine.setActiveChecker(async () => {
+    if (io.engine.clientsCount > 0 || matcher.pendingCount() > 0) return true;
+    const db = prisma();
+    const [pendingTimed, activeGtt, activeAlerts, guardedUsers] = await Promise.all([
+      db.timedTrade.findFirst({ where: { status: "ACTIVE", expiresAt: { gt: new Date(Date.now() - 10_000) } }, select: { id: true } }),
+      db.gttOrder.findFirst({ where: { status: "ACTIVE" }, select: { id: true } }),
+      db.priceAlert.findFirst({ where: { status: "ACTIVE" }, select: { id: true } }),
+      db.user.findFirst({ where: { pnlGuardEnabled: true, role: "USER", status: "ACTIVE" }, select: { id: true } }),
+    ]);
+    return Boolean(pendingTimed || activeGtt || activeAlerts || guardedUsers);
+  });
   await new Promise<void>((resolve) => server.listen(options.port ?? config.API_PORT, resolve));
 
   return {

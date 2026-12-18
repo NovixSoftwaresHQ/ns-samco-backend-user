@@ -159,9 +159,8 @@ export function ConnectionPill({ darkHeader = false }: { darkHeader?: boolean })
   if (live.connection !== "live") {
     return (
       <span
-        className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
-          darkHeader ? "border border-white/15 bg-navy-light text-white/85" : "bg-sky-soft text-brand-2"
-        }`}
+        className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${darkHeader ? "border border-white/15 bg-navy-light text-white/85" : "bg-sky-soft text-brand-2"
+          }`}
         role="status"
       >
         <span aria-hidden className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
@@ -171,15 +170,14 @@ export function ConnectionPill({ darkHeader = false }: { darkHeader?: boolean })
   }
   return (
     <span
-      className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${
-        darkHeader
+      className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium whitespace-nowrap ${darkHeader
           ? closed
             ? "border border-white/12 bg-navy-light text-white/70"
             : "border border-emerald-400/25 bg-emerald-500/15 text-emerald-300"
           : closed
             ? "bg-panel-2 text-muted"
             : "bg-buy-soft text-brand-2"
-      }`}
+        }`}
       title="Connected to the simulated market feed"
     >
       <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${closed ? "bg-faint" : "bg-up"}`} />
@@ -280,7 +278,7 @@ function UserMenu() {
           <div className="border-b border-line px-4 py-3">
             <p className="font-semibold text-text">{user.displayName}</p>
             <p className="truncate text-xs text-muted">{user.email}</p>
-            <p className="num mt-1 text-[11px] text-faint">Client ID {user.clientCode} · Paper account</p>
+            <p className="num mt-1 text-[11px] text-faint">Client ID {user.clientCode} ·  Account</p>
           </div>
           <Link role="menuitem" href="/profile" className="flex items-center gap-2 px-4 py-2.5 text-[13px] hover:bg-hover" onClick={() => setOpen(false)}>
             <IconUser /> Profile & settings
@@ -315,10 +313,10 @@ export function Header() {
       {/* Row 1: Top navigation pills & account actions (375px mobile safe) */}
       <div className="flex h-12 min-w-0 items-center justify-between gap-1.5 px-2.5 sm:px-3 lg:h-13 lg:gap-3 lg:px-5">
         <Link href="/dashboard" className="mr-1 flex shrink-0 items-center lg:hidden" aria-label="Samco dashboard">
-          <Logo className="h-7 w-auto" />
+          <Logo />
         </Link>
         <Link href="/dashboard" className="mr-3 hidden shrink-0 items-center lg:flex" aria-label="Samco">
-          <Logo className="h-7 w-auto" />
+          <Logo />
         </Link>
         <nav className="hidden shrink-0 items-center gap-1.5 lg:flex" aria-label="Main">
           {NAV.map((n) => {
@@ -328,9 +326,8 @@ export function Header() {
                 key={n.href}
                 href={n.href}
                 aria-current={active ? "page" : undefined}
-                className={`rounded-full px-3.5 py-1.5 text-[12px] font-semibold whitespace-nowrap transition ${
-                  active ? "bg-white text-[#0A1128] shadow-xs" : "text-white/75 hover:bg-navy-light hover:text-white"
-                }`}
+                className={`rounded-full px-3.5 py-1.5 text-[12px] font-semibold whitespace-nowrap transition ${active ? "bg-white text-[#0A1128] shadow-xs" : "text-white/75 hover:bg-navy-light hover:text-white"
+                  }`}
               >
                 {n.label}
               </Link>
