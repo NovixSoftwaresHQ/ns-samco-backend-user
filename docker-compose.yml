@@ -1,0 +1,15 @@
+# Optional: a throwaway PostgreSQL 15 if you do not want to use a locally installed server.
+# If you use this, point DATABASE_URL at port 5433 (credentials below are for local development only).
+services:
+  postgres:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: aurum
+      POSTGRES_PASSWORD: aurum_local_dev
+      POSTGRES_DB: aurum_trade
+    ports:
+      - "5433:5432"
+    volumes:
+      - aurum_pg:/var/lib/postgresql/data
+volumes:
+  aurum_pg:

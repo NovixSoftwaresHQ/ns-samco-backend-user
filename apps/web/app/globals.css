@@ -1,0 +1,204 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------------------------
+   Aurum design tokens. Light is the default trading theme; dark is opt-in.
+   Up/down colours are always paired with an arrow or sign, never colour alone.
+   --------------------------------------------------------------------------- */
+:root {
+  --bg-page: #F3F4F6;
+  --bg-card: #FFFFFF;
+  --bg-input: #E9ECF3;
+  --brand-navy: #0A1128;
+  --brand-navy-light: #313660;
+  --accent-blue: #1A63FD;
+  --accent-cobalt: #0234D8;
+  --link-blue: #2250BC;
+  --sky-soft: #EBF7FF;
+  --sky-border: #BFE9FF;
+  --text-primary: #272727;
+  --text-strong: #000000;
+  --text-body: #434343;
+  --text-secondary: #6F6F87;
+  --status-green: #10B981;
+  --status-red: #EF4444;
+  --border-subtle: #E5E7EB;
+  --border-divider: #D4D4D4;
+  --radius-card: 18px;
+  --radius-pill: 9999px;
+
+  --bg: var(--bg-page);
+  --panel: var(--bg-card);
+  --panel-2: var(--bg-input);
+  --hover: #F5F7FA;
+  --line: var(--border-subtle);
+  --line-strong: var(--border-divider);
+  --text: var(--text-primary);
+  --muted: var(--text-secondary);
+  --faint: #8E90A6;
+  --brand: var(--brand-navy);
+  --brand-2: var(--accent-blue);
+  --gold: #B7862C;
+  --gold-soft: #E9ECF3;
+  --buy: var(--accent-blue);
+  --buy-soft: var(--sky-soft);
+  --cta-buy: #0A1128;
+  --pill-idle-bg: #E9ECF3;
+  --pill-idle-text: #434343;
+  --sell: #EF4444;
+  --sell-soft: #FEF2F2;
+  --up: var(--status-green);
+  --down: var(--status-red);
+  --warn-bg: #EBF7FF;
+  --warn-text: #2250BC;
+  --ring: var(--accent-blue);
+  --chart-grid: #E9ECF3;
+  --shadow: 0 12px 32px -10px rgba(10, 17, 40, 0.24);
+  --shadow-card: 0 4px 20px rgba(10, 17, 40, 0.04);
+  --shadow-row: 0 10px 26px rgba(0, 0, 0, 0.14);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg-page: #0B101B;
+  --bg-card: #131926;
+  --bg-input: #1A2233;
+  --brand-navy: #070C1C;
+  --brand-navy-light: #313660;
+  --accent-blue: #60A5FA;
+  --accent-cobalt: #3B82F6;
+  --link-blue: #93C5FD;
+  --sky-soft: #172544;
+  --sky-border: #2A4373;
+  --text-primary: #F3F4F6;
+  --text-strong: #FFFFFF;
+  --text-body: #D1D5DB;
+  --text-secondary: #9CA3AF;
+  --status-green: #10B981;
+  --status-red: #EF4444;
+  --border-subtle: #232D3F;
+  --border-divider: #324056;
+
+  --bg: var(--bg-page);
+  --panel: var(--bg-card);
+  --panel-2: var(--bg-input);
+  --hover: #1C2538;
+  --line: var(--border-subtle);
+  --line-strong: var(--border-divider);
+  --text: var(--text-primary);
+  --muted: var(--text-secondary);
+  --faint: #6B7280;
+  --brand: #E5E7EB;
+  --brand-2: #60A5FA;
+  --gold: #D9AA4F;
+  --gold-soft: #1A2233;
+  --buy: #1A63FD;
+  --buy-soft: #172544;
+  --cta-buy: #1A63FD;
+  --pill-idle-bg: #1A2233;
+  --pill-idle-text: #9CA3AF;
+  --sell: #EF4444;
+  --sell-soft: #3A1A1A;
+  --up: #10B981;
+  --down: #EF4444;
+  --warn-bg: #172544;
+  --warn-text: #93C5FD;
+  --ring: #60A5FA;
+  --chart-grid: #1D2636;
+  --shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.65);
+  --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.25);
+  --shadow-row: 0 10px 26px rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-panel-2: var(--panel-2);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-text: var(--text);
+  --color-text-strong: var(--text-strong);
+  --color-text-body: var(--text-body);
+  --color-muted: var(--muted);
+  --color-sky-soft: var(--sky-soft);
+  --color-sky-border: var(--sky-border);
+  --color-faint: var(--faint);
+  --color-brand: var(--brand);
+  --color-brand-2: var(--brand-2);
+  --color-gold: var(--gold);
+  --color-gold-soft: var(--gold-soft);
+  --color-buy: var(--buy);
+  --color-buy-soft: var(--buy-soft);
+  --color-cta-buy: var(--cta-buy);
+  --color-navy: var(--brand-navy);
+  --color-navy-light: var(--brand-navy-light);
+  --color-pill-idle: var(--pill-idle-bg);
+  --color-pill-idle-text: var(--pill-idle-text);
+  --color-sell: var(--sell);
+  --color-sell-soft: var(--sell-soft);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-warn-bg: var(--warn-bg);
+  --color-warn-text: var(--warn-text);
+  --font-sans: "Inter", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+/* Thin, unobtrusive scrollbars for dense trading panels */
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+/* Price flash on tick */
+@keyframes flash-up {
+  from { background-color: color-mix(in srgb, var(--up) 18%, transparent); }
+  to { background-color: transparent; }
+}
+@keyframes flash-down {
+  from { background-color: color-mix(in srgb, var(--down) 18%, transparent); }
+  to { background-color: transparent; }
+}
+.flash-up { animation: flash-up 0.8s ease-out; }
+.flash-down { animation: flash-down 0.8s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}

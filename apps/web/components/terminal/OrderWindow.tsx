@@ -1,0 +1,564 @@
+"use client";
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, ApiError, errorMessage, newIdempotencyKey } from "@/lib/api";
+import { fmt, fmtMoney, fmtPct, tickDecimals } from "@/lib/format";
+import { useQuote } from "@/lib/quotes-store";
+import type { Depth, Instrument, Order, OrderType, Product, Quote, Side } from "@/lib/types";
+import { useAccount } from "../providers/AccountProvider";
+import { useLive } from "../providers/LiveProvider";
+import { useToast } from "../providers/ToastProvider";
+import { Change } from "../ui/Change";
+import { markSubmitted } from "@/lib/order-toasts";
+import { useSupportChat } from "./SupportChatModal";
+
+export interface OrderTicket {
+  instrumentId: string;
+  side: Side;
+  product?: Product;
+  quantity?: number;
+  orderType?: OrderType;
+  price?: string;
+  /** When set, the window modifies this pending order instead of placing a new one. */
+  modify?: Order;
+}
+
+const OrderWindowContext = createContext<((t: OrderTicket) => void) | null>(null);
+
+export function useOrderWindow() {
+  const v = useContext(OrderWindowContext);
+  if (!v) throw new Error("useOrderWindow outside OrderWindowProvider");
+  return v;
+}
+
+export function OrderWindowProvider({ children }: { children: ReactNode }) {
+  const [ticket, setTicket] = useState<(OrderTicket & { key: number }) | null>(null);
+  const counter = useRef(0);
+  const open = useCallback((t: OrderTicket) => setTicket({ ...t, key: ++counter.current }), []);
+  return (
+    <OrderWindowContext.Provider value={open}>
+      {children}
+      {ticket && <OrderWindow key={ticket.key} ticket={ticket} onClose={() => setTicket(null)} />}
+    </OrderWindowContext.Provider>
+  );
+}
+
+function SplitMoney({ value, className = "" }: { value: number; className?: string }) {
+  const formatted = fmtMoney(value);
+  const dot = formatted.lastIndexOf(".");
+  if (dot === -1) return <span className={`num ${className}`}>{formatted}</span>;
+  return (
+    <span className={`num ${className}`}>
+      <span>{formatted.slice(0, dot)}</span>
+      <span className="font-medium text-muted">{formatted.slice(dot)}</span>
+    </span>
+  );
+}
+
+function decimalsValid(value: string, tick: string): boolean {
+  if (!/^\d+(\.\d+)?$/.test(value)) return false;
+  const d = tickDecimals(tick);
+  const scale = 10 ** Math.max(d, (value.split(".")[1] ?? "").length);
+  const v = Math.round(Number(value) * scale);
+  const t = Math.round(Number(tick) * scale);
+  return t > 0 && v % t === 0;
+}
+
+function initials(symbol: string): string {
+  const clean = symbol.replace(/[^A-Z0-9]/g, "");
+  return clean.slice(0, 2) || symbol.slice(0, 2);
+}
+
+function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => void }) {
+  const live = useLive();
+  const account = useAccount();
+  const toast = useToast();
+  const { openChat } = useSupportChat();
+  const inst = live.byId.get(ticket.instrumentId);
+  const quote = useQuote(ticket.instrumentId);
+  const modify = ticket.modify;
+
+  const products: Product[] = inst?.segment === "EQUITY" ? ["MIS", "CNC"] : ["MIS", "NRML"];
+  const [side, setSide] = useState<Side>(modify?.side ?? ticket.side);
+  const [product, setProduct] = useState<Product>(modify?.product ?? ticket.product ?? products[0]!);
+  const [orderType, setOrderType] = useState<OrderType>(modify?.orderType ?? ticket.orderType ?? "MARKET");
+  const [quantity, setQuantity] = useState<string>(String(modify?.quantity ?? ticket.quantity ?? 1));
+  const [price, setPrice] = useState<string>(modify?.price ?? ticket.price ?? quote?.ltp ?? "");
+  const [trigger, setTrigger] = useState<string>(modify?.triggerPrice ?? "");
+  const [validity, setValidity] = useState<"DAY" | "IOC">(modify?.validity ?? "DAY");
+  const [showMore, setShowMore] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [depth, setDepth] = useState<Depth | null>(null);
+  const idemKey = useRef(newIdempotencyKey());
+  const panelRef = useRef<HTMLDivElement>(null);
+  const qtyRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    qtyRef.current?.focus();
+    qtyRef.current?.select();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api<{ depth: Depth; quote: Quote }>(`/market/quotes/${ticket.instrumentId}`)
+      .then((r) => !cancelled && setDepth(r.depth))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [ticket.instrumentId, quote?.sequence]);
+
+  // New attempt => new idempotency key whenever the order details change.
+  useEffect(() => {
+    idemKey.current = newIdempotencyKey();
+  }, [side, product, orderType, quantity, price, trigger, validity]);
+
+  const needsPrice = orderType === "LIMIT" || orderType === "SL";
+  const needsTrigger = orderType === "SL" || orderType === "SLM";
+
+  const position = useMemo(() => {
+    if (!inst) return 0;
+    if (product === "CNC") return account.holdings.find((h) => h.instrumentId === inst.id)?.quantity ?? 0;
+    return account.positions.find((p) => p.instrumentId === inst.id && p.product === product)?.netQuantity ?? 0;
+  }, [account.holdings, account.positions, inst, product]);
+
+  const qtyNum = Number(quantity);
+  const qtyValid = Number.isInteger(qtyNum) && qtyNum >= 1 && (!inst || qtyNum <= inst.maxQuantity);
+  const refPrice = orderType === "MARKET" ? Number(quote?.ltp ?? 0) : orderType === "SLM" ? Number(trigger || 0) : Number(price || 0);
+  const bps = !inst ? 0 : product === "CNC" ? 10000 : product === "MIS" ? inst.marginIntradayBps : inst.marginCarryBps;
+  const signed = side === "BUY" ? qtyNum : -qtyNum;
+  const incremental = qtyValid ? Math.max(0, Math.abs(position + signed) - Math.abs(position)) : 0;
+  const margin = incremental * refPrice * Number(inst?.multiplier ?? 1) * (bps / 10000);
+  const orderValue = qtyValid ? qtyNum * refPrice * Number(inst?.multiplier ?? 1) : 0;
+  const available = Number(account.funds?.availableMargin ?? 0);
+
+  function stepQty(delta: number) {
+    if (!inst) return;
+    const base = Number.isInteger(qtyNum) && qtyNum >= 1 ? qtyNum : 1;
+    const next = Math.min(inst.maxQuantity, Math.max(1, base + delta));
+    setQuantity(String(next));
+  }
+
+  function validate(): string | null {
+    if (!inst) return "Instrument not found";
+    if (!inst.tradable) return `${inst.symbol} is an index and cannot be traded`;
+    if (!qtyValid) return `Enter a whole quantity between 1 and ${inst.maxQuantity}`;
+    if (needsPrice && (!price || !decimalsValid(price, inst.tickSize) || Number(price) <= 0)) return `Price must be a multiple of ${inst.tickSize}`;
+    if (needsTrigger && (!trigger || !decimalsValid(trigger, inst.tickSize) || Number(trigger) <= 0)) return `Trigger price must be a multiple of ${inst.tickSize}`;
+    if (product === "CNC" && side === "SELL" && qtyNum > position) return position > 0 ? `You hold only ${position} shares` : "You have no delivery holdings to sell";
+    return null;
+  }
+
+  async function submit(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!inst) return;
+    const problem = validate();
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      if (modify) {
+        await api<{ order: Order }>(`/orders/${modify.id}`, {
+          method: "PATCH",
+          body: { orderType, quantity: qtyNum, price: needsPrice ? price : null, triggerPrice: needsTrigger ? trigger : null, version: modify.version },
+        });
+        toast({ tone: "success", title: "Order modified", body: `${side} ${qtyNum} ${inst.symbol}` });
+        onClose();
+        return;
+      }
+      markSubmitted(side, inst.symbol);
+      const { order } = await api<{ order: Order }>("/orders", {
+        method: "POST",
+        idempotencyKey: idemKey.current,
+        body: {
+          instrumentId: inst.id,
+          side,
+          product,
+          orderType,
+          validity: orderType === "SL" || orderType === "SLM" ? "DAY" : validity,
+          quantity: qtyNum,
+          price: needsPrice ? price : null,
+          triggerPrice: needsTrigger ? trigger : null,
+        },
+      });
+      if (order.status === "REJECTED") {
+        setError(order.statusMessage ?? "Order rejected");
+        idemKey.current = newIdempotencyKey();
+        return;
+      }
+      const verb = order.status === "COMPLETE" ? "executed" : order.status === "CANCELLED" ? "cancelled" : "placed";
+      toast({
+        tone: order.status === "CANCELLED" ? "info" : "success",
+        title: `${side === "BUY" ? "Buy" : "Sell"} order ${verb}`,
+        body: `${order.quantity} × ${inst.symbol}${order.averagePrice ? ` @ ${fmt(order.averagePrice, inst.displayDecimals)}` : ""} · #${order.orderNo}${order.statusMessage ? ` · ${order.statusMessage}` : ""}`,
+      });
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+      if (err instanceof ApiError && err.code === "VERSION_CONFLICT") void account.refresh(["orders"]);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (!inst) return null;
+  const isBuy = side === "BUY";
+  const dp = inst.displayDecimals;
+  const bestBid = depth?.bids?.[0];
+  const bestAsk = depth?.asks?.[0];
+  const headerGradient = isBuy
+    ? { background: "radial-gradient(circle at top right, #064E3B 0%, #0A1128 74%)" }
+    : { background: "radial-gradient(circle at top right, #7F1D1D 0%, #0A1128 74%)" };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#0A1128]/50 backdrop-blur-[2px] sm:items-start sm:bg-transparent sm:pt-14 sm:backdrop-blur-none sm:pointer-events-none lg:justify-end lg:pr-10"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${modify ? "Modify · " : ""}${isBuy ? "Buy" : "Sell"} ${inst.symbol}`}
+        className="pointer-events-auto max-h-[92dvh] w-full overflow-y-auto rounded-t-[24px] border border-line bg-bg shadow-[var(--shadow)] sm:w-[440px] sm:rounded-[22px]"
+      >
+        <form onSubmit={submit}>
+          {/* Screenshot 2 Contextual Gradient Header: Buy / Sell switcher + Order mode pills */}
+          <div className="px-5 pt-4 pb-8 text-white" style={headerGradient}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-4">
+                {modify ? (
+                  <span className="text-[18px] font-bold text-white">Modify {isBuy ? "Buy" : "Sell"}</span>
+                ) : (
+                  (["BUY", "SELL"] as const).map((s) => {
+                    const active = side === s;
+                    return (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => setSide(s)}
+                        className={`text-[18px] font-bold transition ${active ? "text-white" : "text-white/45 hover:text-white/80"}`}
+                      >
+                        {s === "BUY" ? "Buy" : "Sell"}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close order window"
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-white/15 bg-white/10 text-sm text-white transition hover:bg-white/20"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="mt-3 flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-white px-4 py-1 text-xs font-semibold text-[#0A1128] shadow-xs">Normal Order</span>
+                {!modify &&
+                  (["DAY", "IOC"] as const).map((v) => {
+                    const active = validity === v;
+                    const disabled = orderType === "SL" || orderType === "SLM";
+                    return (
+                      <button
+                        key={v}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => setValidity(v)}
+                        className={`rounded-full px-3.5 py-1 text-xs font-semibold transition disabled:opacity-45 ${
+                          active ? "bg-white/22 text-white ring-1 ring-white/30" : "bg-white/10 text-white/75 hover:bg-white/15"
+                        }`}
+                      >
+                        {v === "DAY" ? "Day" : "IOC"}
+                      </button>
+                    );
+                  })}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMore((v) => !v)}
+                aria-label="Instrument order limits"
+                title="Instrument specs"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-white/25 text-xs font-bold text-white/85 transition hover:bg-white/15"
+              >
+                i
+              </button>
+            </div>
+          </div>
+
+          {/* Screenshot 3 Overlapping Pure White Instrument + Bid/Ask Card */}
+          <div className="mx-4 -mt-5 rounded-[var(--radius-card)] border border-line bg-panel p-3.5 shadow-[var(--shadow-card)]">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span aria-hidden className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#0284C7] text-xs font-bold text-white">
+                  {initials(inst.symbol)}
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="truncate text-[14px] font-bold text-text">{inst.symbol}</span>
+                    <span className="rounded-full bg-panel-2 px-1.5 py-px text-[10px] font-semibold text-muted">{inst.exchange}</span>
+                  </div>
+                  <p className="truncate text-[11px] text-muted">{inst.name}</p>
+                </div>
+              </div>
+              <div className="text-right">
+                <p className="num text-[15px] font-bold text-text">₹{fmt(quote?.ltp, dp)}</p>
+                <Change value={quote?.change} pct={quote?.changePct} decimals={dp} className="text-[11px] font-semibold" />
+              </div>
+            </div>
+
+            <div className="num mt-2.5 flex items-center justify-between border-t border-line pt-2.5 text-[11px] text-muted">
+              <span>
+                Bid <strong className="font-semibold text-text">{bestBid ? `${fmt(bestBid.price, dp)} (${fmt(bestBid.quantity, 0)})` : "—"}</strong>
+              </span>
+              <span>
+                Ask <strong className="font-semibold text-text">{bestAsk ? `${fmt(bestAsk.price, dp)} (${fmt(bestAsk.quantity, 0)})` : "—"}</strong>
+              </span>
+            </div>
+          </div>
+
+          {/* Body on Cool Alabaster canvas */}
+          <div className="space-y-3.5 px-4 pt-3.5 pb-4">
+            {/* Product full-pill toggles */}
+            <fieldset disabled={Boolean(modify)}>
+              <legend className="sr-only">Product</legend>
+              <div className="flex flex-wrap gap-2">
+                {products.map((p) => {
+                  const active = product === p;
+                  return (
+                    <label
+                      key={p}
+                      className={`cursor-pointer rounded-full px-4 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? isBuy
+                            ? "bg-cta-buy text-white shadow-xs"
+                            : "bg-sell text-white shadow-xs"
+                          : "border border-line bg-panel text-text hover:bg-hover"
+                      }`}
+                    >
+                      <input type="radio" name="product" className="sr-only" checked={active} onChange={() => setProduct(p)} />
+                      {p === "MIS" ? "Intraday" : p === "CNC" ? "Delivery" : "Carry forward"}
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            {/* Quantity box with Soft Ice Gray surface & - / + steppers matching Screenshot 3 */}
+            <div>
+              <label htmlFor="order-qty-input" className="mb-1.5 block text-[11px] font-medium text-muted">
+                Qty ({inst.segment === "EQUITY" ? "shares" : "lots"})
+              </label>
+              <div className="flex items-center justify-between gap-2 rounded-2xl bg-panel-2 px-3.5 py-2 focus-within:ring-2 focus-within:ring-buy/40">
+                <input
+                  id="order-qty-input"
+                  ref={qtyRef}
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={inst.maxQuantity}
+                  step={1}
+                  value={quantity}
+                  onChange={(e) => setQuantity(e.target.value)}
+                  className="num w-full bg-transparent text-[15px] font-semibold text-text outline-none"
+                  aria-describedby="lot-hint"
+                />
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label="Decrease quantity"
+                    onClick={() => stepQty(-1)}
+                    className="flex h-7 w-7 items-center justify-center rounded-full bg-panel text-sm font-semibold text-text shadow-xs transition hover:bg-hover"
+                  >
+                    −
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Increase quantity"
+                    onClick={() => stepQty(1)}
+                    className="flex h-7 w-7 items-center justify-center rounded-full bg-panel text-sm font-semibold text-text shadow-xs transition hover:bg-hover"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Price & Trigger Price */}
+            <div className={`grid gap-3 ${needsTrigger ? "grid-cols-2" : "grid-cols-1"}`}>
+              <label className="block">
+                <span className="mb-1.5 block text-[11px] font-medium text-muted">Price</span>
+                <div className="flex items-center gap-1.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 focus-within:ring-2 focus-within:ring-buy/40">
+                  {needsPrice && <span className="text-sm font-medium text-muted">₹</span>}
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={needsPrice ? price : "Market"}
+                    disabled={!needsPrice}
+                    onChange={(e) => setPrice(e.target.value.trim())}
+                    className="num w-full bg-transparent text-[14px] font-semibold text-text outline-none disabled:text-muted"
+                  />
+                </div>
+              </label>
+
+              {needsTrigger && (
+                <label className="block">
+                  <span className="mb-1.5 block text-[11px] font-medium text-muted">Trigger price</span>
+                  <div className="flex items-center gap-1.5 rounded-2xl bg-panel-2 px-3.5 py-2.5 focus-within:ring-2 focus-within:ring-buy/40">
+                    <span className="text-sm font-medium text-muted">₹</span>
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={trigger}
+                      onChange={(e) => setTrigger(e.target.value.trim())}
+                      className="num w-full bg-transparent text-[14px] font-semibold text-text outline-none"
+                    />
+                  </div>
+                </label>
+              )}
+            </div>
+
+            {/* Order Type pills: Mkt, Limit, SL-M, SL matching Screenshot 3 */}
+            <fieldset>
+              <legend className="sr-only">Order type</legend>
+              <div className="flex flex-wrap gap-2">
+                {(["MARKET", "LIMIT", "SLM", "SL"] as OrderType[]).map((t) => {
+                  const active = orderType === t;
+                  return (
+                    <label
+                      key={t}
+                      className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                        active ? "bg-cta-buy text-white shadow-xs" : "border border-line bg-pill-idle text-pill-idle-text hover:text-text"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="orderType"
+                        className="sr-only"
+                        checked={active}
+                        onChange={() => {
+                          setOrderType(t);
+                          if ((t === "LIMIT" || t === "SL") && !price && quote) setPrice(quote.ltp);
+                          if ((t === "SL" || t === "SLM") && !trigger && quote) setTrigger(quote.ltp);
+                        }}
+                      />
+                      {t === "MARKET" ? "Mkt" : t === "LIMIT" ? "Limit" : t === "SLM" ? "SL-M" : "SL"}
+                    </label>
+                  );
+                })}
+              </div>
+            </fieldset>
+
+            {/* Advanced options link in Electric Royal Blue */}
+            <div>
+              <button
+                type="button"
+                className="text-xs font-semibold text-brand-2 hover:underline"
+                onClick={() => setShowMore((v) => !v)}
+                aria-expanded={showMore}
+              >
+                {showMore ? "Hide options ⌃" : "Advanced options ⌄"}
+              </button>
+              {showMore && (
+                <p id="lot-hint" className="mt-1.5 text-[11px] text-muted">
+                  1 qty = {inst.lotLabel} · tick {inst.tickSize} · max {fmt(inst.maxQuantity, 0)}
+                  {position !== 0 && (
+                    <>
+                      {" "}
+                      · current {product === "CNC" ? "holding" : "position"}{" "}
+                      <span className="num font-semibold text-text">{position > 0 ? `+${position}` : position}</span>
+                    </>
+                  )}
+                </p>
+              )}
+              {!showMore && <span id="lot-hint" className="sr-only">1 qty = {inst.lotLabel}, tick {inst.tickSize}</span>}
+            </div>
+
+            {error && (
+              <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-sell-soft px-3.5 py-2.5 text-xs font-semibold text-down">
+                <span>{error}</span>
+                {error.toLowerCase().includes("insufficient funds") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      openChat("low-balance");
+                    }}
+                    className="rounded-full bg-cta-buy px-3 py-1 text-[11px] font-semibold text-white"
+                  >
+                    Deposit
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Pure White Bottom Sheet Summary Card + Full-width Pill CTA matching Screenshot 2 */}
+            <div className="pt-1">
+              <div aria-hidden className="mx-auto mb-2.5 h-1 w-9 rounded-full bg-line-strong" />
+              <div className="rounded-2xl border border-line bg-panel px-4 py-3 shadow-[var(--shadow-card)]">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-muted">Funds Required</span>
+                  <SplitMoney value={margin} className="font-bold text-text-strong" />
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-xs">
+                  <span className="text-muted">Funds Available</span>
+                  <span className={`num font-bold ${available < margin ? "text-down" : "text-text-strong"}`}>
+                    <SplitMoney value={available} />
+                    {orderValue > 0 && <span className="ml-1.5 font-normal text-muted">(Val {fmtMoney(orderValue)})</span>}
+                  </span>
+                </div>
+                {available < margin && (
+                  <div className="mt-2 flex items-center justify-between border-t border-line pt-2 text-[11px]">
+                    <span className="font-medium text-sell">Low balance for this order</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        openChat("low-balance");
+                      }}
+                      className="rounded-full bg-cta-buy px-3 py-1 font-semibold text-white transition hover:brightness-110"
+                    >
+                      Deposit now
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {live.platform?.marketStatus === "CLOSED" && (
+              <p className="rounded-xl bg-panel-2 px-3 py-2 text-xs font-medium text-text-body">The market is closed. Orders can be placed when it reopens.</p>
+            )}
+            {inst.halted && <p className="rounded-xl bg-sell-soft px-3 py-2 text-xs font-medium text-sell">Trading in {inst.symbol} is currently halted.</p>}
+
+            <button
+              type="submit"
+              disabled={submitting || live.platform?.marketStatus === "CLOSED"}
+              className={`w-full rounded-full py-3 text-[14px] font-semibold text-white shadow-sm transition disabled:opacity-60 ${
+                isBuy ? "bg-cta-buy hover:brightness-110" : "bg-sell hover:brightness-110"
+              }`}
+            >
+              {submitting ? "Placing…" : modify ? "Modify" : isBuy ? "Buy" : "Sell"}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export function useInstrument(id: string | undefined): Instrument | undefined {
+  const live = useLive();
+  return id ? live.byId.get(id) : undefined;
+}

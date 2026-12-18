@@ -1,0 +1,515 @@
+// Aurum Paper Trading — PostgreSQL schema.
+// Conventions: UUID keys, timestamptz in UTC, NUMERIC(20,2) for virtual-fund amounts,
+// NUMERIC(24,8) for prices. Constraints Prisma cannot express (checks, partial indexes,
+// immutability triggers) live in the hand-written migration 0002_constraints.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  runtime      = "nodejs"
+  moduleFormat = "esm"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum Exchange {
+  NSE
+  BSE
+  MCX
+  CDS
+}
+
+enum Segment {
+  EQUITY
+  COMMODITY
+  CURRENCY
+  INDEX
+}
+
+enum OrderSide {
+  BUY
+  SELL
+}
+
+/// MIS = intraday, CNC = delivery (equity only), NRML = carry forward (derivatives)
+enum ProductType {
+  MIS
+  CNC
+  NRML
+}
+
+enum OrderType {
+  MARKET
+  LIMIT
+  SL
+  SLM
+}
+
+enum Validity {
+  DAY
+  IOC
+}
+
+enum OrderStatus {
+  OPEN
+  TRIGGER_PENDING
+  COMPLETE
+  CANCELLED
+  REJECTED
+}
+
+enum FundTxnKind {
+  OPENING_CREDIT
+  REALIZED_PNL
+  RESET
+  ADJUSTMENT
+}
+
+enum TradeOutcomeMode {
+  INHERIT
+  NORMAL
+  WIN
+  LOSS
+}
+
+enum AlertCondition {
+  ABOVE
+  BELOW
+}
+
+enum AlertStatus {
+  ACTIVE
+  TRIGGERED
+  CANCELLED
+}
+
+enum MarketStatus {
+  OPEN
+  CLOSED
+}
+
+enum SupportThreadStatus {
+  OPEN
+  RESOLVED
+}
+
+enum TimedTradeStatus {
+  ACTIVE
+  WON
+  LOST
+  CANCELLED
+}
+
+model User {
+  id           String     @id @default(uuid()) @db.Uuid
+  /// stored lower-case; uniqueness enforced on the normalized value
+  email        String     @unique
+  passwordHash String     @map("password_hash")
+  displayName  String     @map("display_name")
+  clientCode   String     @unique @map("client_code")
+  role               Role             @default(USER)
+  status             UserStatus       @default(ACTIVE)
+  tradeOutcomeMode   TradeOutcomeMode @default(INHERIT) @map("trade_outcome_mode")
+  tradeOutcomeAmount Decimal          @default(0) @map("trade_outcome_amount") @db.Decimal(20, 2)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  lastLoginAt  DateTime?  @map("last_login_at") @db.Timestamptz(3)
+
+  sessions         AuthSession[]
+  account          Account?
+  fundTransactions FundTransaction[]
+  orders           Order[]
+  trades           Trade[]
+  positions        Position[]
+  watchlists       Watchlist[]
+  alerts           PriceAlert[]
+  notifications    Notification[]
+  auditEvents      AuditEvent[]
+  supportThread    SupportThread?
+  supportMessages  SupportMessage[]
+  timedTrades      TimedTrade[]
+
+  @@map("users")
+}
+
+model AuthSession {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  /// SHA-256 of the opaque cookie token; the raw token is never stored
+  tokenHash  String    @unique @map("token_hash")
+  userAgent  String?   @map("user_agent")
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  lastSeenAt DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("auth_sessions")
+}
+
+model Instrument {
+  id                String   @id @default(uuid()) @db.Uuid
+  symbol            String   @unique
+  name              String
+  exchange          Exchange
+  segment           Segment
+  /// EQ, FUT or INDEX
+  series            String
+  tradable          Boolean  @default(true)
+  tickSize          Decimal  @map("tick_size") @db.Decimal(24, 8)
+  /// quantity is entered in shares (equity) or lots (derivatives)
+  lotLabel          String   @map("lot_label")
+  /// contract value of one quantity unit = price * multiplier
+  multiplier        Decimal  @db.Decimal(24, 8)
+  priceUnit         String   @map("price_unit")
+  displayDecimals   Int      @map("display_decimals")
+  basePrice         Decimal  @map("base_price") @db.Decimal(24, 8)
+  /// annualised volatility of the simulator, in basis points
+  volatilityBps     Int      @map("volatility_bps")
+  /// margin as a share of contract value, in basis points
+  marginIntradayBps Int      @map("margin_intraday_bps")
+  marginCarryBps    Int      @map("margin_carry_bps")
+  maxQuantity       Int      @map("max_quantity")
+  enabled           Boolean  @default(true)
+  halted            Boolean  @default(false)
+  sortOrder         Int      @default(0) @map("sort_order")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  quote          Quote?
+  candles        Candle[]
+  orders         Order[]
+  trades         Trade[]
+  positions      Position[]
+  watchlistItems WatchlistItem[]
+  alerts         PriceAlert[]
+  timedTrades    TimedTrade[]
+
+  @@map("instruments")
+}
+
+/// Latest market-wide simulated quote (one row per instrument, same for every user)
+model Quote {
+  instrumentId String   @id @map("instrument_id") @db.Uuid
+  ltp          Decimal  @db.Decimal(24, 8)
+  open         Decimal  @db.Decimal(24, 8)
+  high         Decimal  @db.Decimal(24, 8)
+  low          Decimal  @db.Decimal(24, 8)
+  prevClose    Decimal  @map("prev_close") @db.Decimal(24, 8)
+  /// IST calendar day the open/high/low belong to (YYYY-MM-DD)
+  tradingDay   String   @map("trading_day")
+  sequence     BigInt
+  updatedAt    DateTime @map("updated_at") @db.Timestamptz(3)
+
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@map("quotes")
+}
+
+/// OHLC candles at 60s and 86400s resolution. tick_count is a count of simulator ticks, not market volume.
+model Candle {
+  instrumentId String   @map("instrument_id") @db.Uuid
+  resolution   Int
+  bucketStart  DateTime @map("bucket_start") @db.Timestamptz(3)
+  open         Decimal  @db.Decimal(24, 8)
+  high         Decimal  @db.Decimal(24, 8)
+  low          Decimal  @db.Decimal(24, 8)
+  close        Decimal  @db.Decimal(24, 8)
+  tickCount    Int      @default(0) @map("tick_count")
+
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@id([instrumentId, resolution, bucketStart])
+  @@map("candles")
+}
+
+/// Virtual funds account. cash_balance is a cache of the sum of fund_transactions.
+model Account {
+  userId         String   @id @map("user_id") @db.Uuid
+  cashBalance    Decimal  @map("cash_balance") @db.Decimal(20, 2)
+  openingBalance Decimal  @map("opening_balance") @db.Decimal(20, 2)
+  version        Int      @default(0)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@map("accounts")
+}
+
+/// Immutable virtual-funds ledger
+model FundTransaction {
+  id           String      @id @default(uuid()) @db.Uuid
+  userId       String      @map("user_id") @db.Uuid
+  kind         FundTxnKind
+  amount       Decimal     @db.Decimal(20, 2)
+  balanceAfter Decimal     @map("balance_after") @db.Decimal(20, 2)
+  tradeId      String?     @unique @map("trade_id") @db.Uuid
+  note         String
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user  User   @relation(fields: [userId], references: [id], onDelete: Restrict)
+  trade Trade? @relation(fields: [tradeId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("fund_transactions")
+}
+
+model Order {
+  id              String      @id @default(uuid()) @db.Uuid
+  orderNo         BigInt      @unique @default(autoincrement()) @map("order_no")
+  userId          String      @map("user_id") @db.Uuid
+  instrumentId    String      @map("instrument_id") @db.Uuid
+  clientOrderId   String?     @map("client_order_id")
+  side            OrderSide
+  product         ProductType
+  orderType       OrderType   @map("order_type")
+  validity        Validity
+  quantity        Int
+  price           Decimal?    @db.Decimal(24, 8)
+  triggerPrice    Decimal?    @map("trigger_price") @db.Decimal(24, 8)
+  status          OrderStatus
+  filledQuantity  Int         @default(0) @map("filled_quantity")
+  averagePrice    Decimal?    @map("average_price") @db.Decimal(24, 8)
+  /// virtual margin held while the order is pending; zero once terminal
+  blockedMargin   Decimal     @default(0) @map("blocked_margin") @db.Decimal(20, 2)
+  statusMessage   String?     @map("status_message")
+  placedAt        DateTime    @default(now()) @map("placed_at") @db.Timestamptz(3)
+  triggeredAt     DateTime?   @map("triggered_at") @db.Timestamptz(3)
+  completedAt     DateTime?   @map("completed_at") @db.Timestamptz(3)
+  version         Int         @default(0)
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+  trades     Trade[]
+
+  @@unique([userId, clientOrderId])
+  @@index([userId, placedAt(sort: Desc)])
+  @@map("orders")
+}
+
+/// Immutable executions
+model Trade {
+  id           String      @id @default(uuid()) @db.Uuid
+  tradeNo      BigInt      @unique @default(autoincrement()) @map("trade_no")
+  orderId      String      @map("order_id") @db.Uuid
+  userId       String      @map("user_id") @db.Uuid
+  instrumentId String      @map("instrument_id") @db.Uuid
+  side         OrderSide
+  product      ProductType
+  quantity     Int
+  price        Decimal     @db.Decimal(24, 8)
+  value        Decimal     @db.Decimal(20, 2)
+  realizedPnl  Decimal     @map("realized_pnl") @db.Decimal(20, 2)
+  executedAt   DateTime    @default(now()) @map("executed_at") @db.Timestamptz(3)
+
+  order           Order            @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  instrument      Instrument       @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+  fundTransaction FundTransaction?
+
+  @@index([userId, executedAt(sort: Desc)])
+  @@index([orderId])
+  @@map("trades")
+}
+
+model Position {
+  id           String      @id @default(uuid()) @db.Uuid
+  userId       String      @map("user_id") @db.Uuid
+  instrumentId String      @map("instrument_id") @db.Uuid
+  product      ProductType
+  netQuantity  Int         @default(0) @map("net_quantity")
+  /// average cost of the open quantity (0 when flat)
+  averagePrice Decimal     @default(0) @map("average_price") @db.Decimal(24, 8)
+  realizedPnl  Decimal     @default(0) @map("realized_pnl") @db.Decimal(20, 2)
+  buyQuantity  Int         @default(0) @map("buy_quantity")
+  buyValue     Decimal     @default(0) @map("buy_value") @db.Decimal(24, 2)
+  sellQuantity Int         @default(0) @map("sell_quantity")
+  sellValue    Decimal     @default(0) @map("sell_value") @db.Decimal(24, 2)
+  version      Int         @default(0)
+  createdAt    DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, instrumentId, product])
+  @@map("positions")
+}
+
+model Watchlist {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  /// tab number 1..5
+  slot      Int
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user  User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  items WatchlistItem[]
+
+  @@unique([userId, slot])
+  @@map("watchlists")
+}
+
+model WatchlistItem {
+  watchlistId  String   @map("watchlist_id") @db.Uuid
+  instrumentId String   @map("instrument_id") @db.Uuid
+  sortOrder    Int      @map("sort_order")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  watchlist  Watchlist  @relation(fields: [watchlistId], references: [id], onDelete: Cascade)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@id([watchlistId, instrumentId])
+  @@map("watchlist_items")
+}
+
+model PriceAlert {
+  id             String         @id @default(uuid()) @db.Uuid
+  userId         String         @map("user_id") @db.Uuid
+  instrumentId   String         @map("instrument_id") @db.Uuid
+  condition      AlertCondition
+  targetPrice    Decimal        @map("target_price") @db.Decimal(24, 8)
+  note           String?
+  status         AlertStatus    @default(ACTIVE)
+  triggeredAt    DateTime?      @map("triggered_at") @db.Timestamptz(3)
+  triggeredPrice Decimal?       @map("triggered_price") @db.Decimal(24, 8)
+  createdAt      DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("price_alerts")
+}
+
+model Notification {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  kind      String
+  title     String
+  body      String
+  linkPath  String?   @map("link_path")
+  readAt    DateTime? @map("read_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, readAt, createdAt(sort: Desc)])
+  @@map("notifications")
+}
+
+/// Singleton row (id = 1)
+model PlatformSettings {
+  id                   Int              @id @default(1)
+  marketStatus         MarketStatus     @default(OPEN) @map("market_status")
+  startingCapital      Decimal          @map("starting_capital") @db.Decimal(20, 2)
+  defaultOutcomeMode   TradeOutcomeMode @default(NORMAL) @map("default_outcome_mode")
+  defaultOutcomeAmount Decimal          @default(0) @map("default_outcome_amount") @db.Decimal(20, 2)
+  announcement         String?
+  revision        Int          @default(0)
+  updatedBy       String?      @map("updated_by") @db.Uuid
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("platform_settings")
+}
+
+/// Immutable audit trail
+model AuditEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String?  @map("actor_user_id") @db.Uuid
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String   @map("entity_id")
+  before      Json?
+  after       Json?
+  reason      String?
+  requestId   String?  @map("request_id")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  actor User? @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([createdAt(sort: Desc)])
+  @@map("audit_events")
+}
+
+model SupportThread {
+  id                 String              @id @default(uuid()) @db.Uuid
+  userId             String              @unique @map("user_id") @db.Uuid
+  status             SupportThreadStatus @default(OPEN)
+  unreadByAdmin      Int                 @default(0) @map("unread_by_admin")
+  unreadByUser       Int                 @default(0) @map("unread_by_user")
+  lastMessageAt      DateTime            @default(now()) @map("last_message_at") @db.Timestamptz(3)
+  lastMessagePreview String?             @map("last_message_preview")
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user     User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  messages SupportMessage[]
+
+  @@index([lastMessageAt(sort: Desc)])
+  @@map("support_threads")
+}
+
+model SupportMessage {
+  id           String   @id @default(uuid()) @db.Uuid
+  threadId     String   @map("thread_id") @db.Uuid
+  senderUserId String   @map("sender_user_id") @db.Uuid
+  senderRole   Role     @map("sender_role")
+  body         String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  thread SupportThread @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  sender User          @relation(fields: [senderUserId], references: [id], onDelete: Restrict)
+
+  @@index([threadId, createdAt])
+  @@map("support_messages")
+}
+
+model TimedTrade {
+  id            String            @id @default(uuid()) @db.Uuid
+  userId        String            @map("user_id") @db.Uuid
+  instrumentId  String            @map("instrument_id") @db.Uuid
+  side          OrderSide
+  stake         Decimal           @db.Decimal(20, 2)
+  payoutBps     Int               @default(8500) @map("payout_bps")
+  durationSec   Int               @map("duration_sec")
+  entryPrice    Decimal           @map("entry_price") @db.Decimal(24, 8)
+  exitPrice     Decimal?          @map("exit_price") @db.Decimal(24, 8)
+  pnl           Decimal           @default(0) @db.Decimal(20, 2)
+  forcedOutcome TradeOutcomeMode? @map("forced_outcome")
+  status        TimedTradeStatus  @default(ACTIVE)
+  openedAt      DateTime          @default(now()) @map("opened_at") @db.Timestamptz(3)
+  expiresAt     DateTime          @map("expires_at") @db.Timestamptz(3)
+  settledAt     DateTime?         @map("settled_at") @db.Timestamptz(3)
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  instrument Instrument @relation(fields: [instrumentId], references: [id], onDelete: Restrict)
+
+  @@index([status, expiresAt])
+  @@index([userId, openedAt(sort: Desc)])
+  @@map("timed_trades")
+}

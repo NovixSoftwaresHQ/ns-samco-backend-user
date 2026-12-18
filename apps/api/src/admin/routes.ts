@@ -1,0 +1,752 @@
+import { Router } from "express";
+import { z } from "zod";
+import { auth, requireAdmin } from "../auth/middleware.ts";
+import { revokeAllSessions } from "../auth/sessions.ts";
+import { userDto } from "../auth/accounts.ts";
+import { audit } from "../audit/audit.ts";
+import { prisma } from "../db.ts";
+import { events } from "../events.ts";
+import { dec, s } from "../lib/decimal.ts";
+import { AppError, notFound } from "../lib/errors.ts";
+import { decodeCursor, encodeCursor, limitSchema, reqId } from "../lib/http.ts";
+import { istDayStart } from "../lib/time.ts";
+import { instrumentDto, type MarketEngine } from "../market/engine.ts";
+import { createNotification } from "../notifications/service.ts";
+import { messageDto, threadDto } from "../support/routes.ts";
+import type { OrderMatcher } from "../trading/matcher.ts";
+import type { TradingService } from "../trading/service.ts";
+import type { TimedTradeService } from "../trading/timed.ts";
+import { orderDto, tradeDto } from "../trading/dto.ts";
+
+const reasonSchema = z.string().trim().min(3, "Please give a reason (at least 3 characters)").max(300);
+
+/**
+ * Administrator API: user management, dummy coin win/loss adjustments,
+ * per-user and default trade outcome controls, position settlement, order
+ * controls, live instrument price steering, and audited platform settings.
+ */
+export function adminRouter(deps: { engine: MarketEngine; trading: TradingService; matcher: OrderMatcher; timed: TimedTradeService }): Router {
+  const { engine, trading, matcher, timed } = deps;
+  const r = Router();
+  r.use(requireAdmin);
+
+  r.get("/overview", async (_req, res) => {
+    const db = prisma();
+    const today = istDayStart();
+    const dayAgo = new Date(Date.now() - 86400_000);
+    const [users, suspended, activeUsers, ordersToday, tradesToday, pendingOrders, openPositions, rejectedToday, recentAudit, newUsersToday, openSupportThreads, unreadSupportAgg] = await Promise.all([
+      db.user.count({ where: { role: "USER" } }),
+      db.user.count({ where: { role: "USER", status: "SUSPENDED" } }),
+      db.authSession.findMany({ where: { lastSeenAt: { gte: dayAgo }, revokedAt: null, user: { role: "USER" } }, distinct: ["userId"], select: { userId: true } }),
+      db.order.count({ where: { placedAt: { gte: today } } }),
+      db.trade.count({ where: { executedAt: { gte: today } } }),
+      db.order.count({ where: { status: { in: ["OPEN", "TRIGGER_PENDING"] } } }),
+      db.position.count({ where: { netQuantity: { not: 0 } } }),
+      db.order.count({ where: { placedAt: { gte: today }, status: "REJECTED" } }),
+      db.auditEvent.findMany({ orderBy: { createdAt: "desc" }, take: 8, include: { actor: { select: { displayName: true, email: true } } } }),
+      db.user.count({ where: { role: "USER", createdAt: { gte: today } } }),
+      db.supportThread.count({ where: { status: "OPEN" } }),
+      db.supportThread.aggregate({ _sum: { unreadByAdmin: true } }),
+    ]);
+    const tradeAgg = await db.trade.groupBy({ by: ["instrumentId"], where: { executedAt: { gte: today } }, _count: { _all: true } });
+    const mostTraded = tradeAgg
+      .sort((a, b) => b._count._all - a._count._all)
+      .slice(0, 5)
+      .map((t) => ({ symbol: engine.getInstrument(t.instrumentId)?.symbol ?? "", trades: t._count._all }));
+    res.json({
+      users: { total: users, suspended, active24h: activeUsers.length, newToday: newUsersToday },
+      orders: { today: ordersToday, rejectedToday, pending: pendingOrders, indexedPending: matcher.pendingCount() },
+      trades: { today: tradesToday, mostTraded },
+      positions: { open: openPositions },
+      support: { openThreads: openSupportThreads, unreadMessages: unreadSupportAgg._sum.unreadByAdmin ?? 0 },
+      market: {
+        status: engine.status,
+        lastTickAt: engine.lastTickAt?.toISOString() ?? null,
+        lastTickError: engine.lastTickError,
+        instruments: engine.instruments.size,
+        halted: [...engine.instruments.values()].filter((i) => i.halted).map((i) => i.symbol),
+      },
+      recentAudit: recentAudit.map((a) => ({
+        id: a.id,
+        action: a.action,
+        entityType: a.entityType,
+        entityId: a.entityId,
+        actor: a.actor ? a.actor.displayName : "system",
+        reason: a.reason,
+        createdAt: a.createdAt.toISOString(),
+      })),
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  r.get("/users", async (req, res) => {
+    const q = z.string().trim().max(80).optional().parse(req.query.q);
+    const status = z.enum(["ACTIVE", "SUSPENDED"]).optional().parse(req.query.status || undefined);
+    const limit = limitSchema.parse(req.query.limit);
+    const cursor = decodeCursor(req.query.cursor as string | undefined);
+    const where: Record<string, unknown> = { role: "USER" };
+    if (status) where.status = status;
+    if (q) {
+      where.OR = [
+        { email: { contains: q.toLowerCase() } },
+        { displayName: { contains: q, mode: "insensitive" } },
+        { clientCode: { contains: q.toUpperCase() } },
+      ];
+    }
+    if (cursor) where.AND = [{ OR: [{ createdAt: { lt: cursor.at } }, { createdAt: cursor.at, id: { lt: cursor.id } }] }];
+    const rows = await prisma().user.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+      include: { account: true, _count: { select: { orders: true } } },
+    });
+    const page = rows.slice(0, limit);
+    const openPositions = await prisma().position.groupBy({
+      by: ["userId"],
+      where: { userId: { in: page.map((u) => u.id) }, netQuantity: { not: 0 } },
+      _count: { _all: true },
+    });
+    const openMap = new Map(openPositions.map((p) => [p.userId, p._count._all]));
+    res.json({
+      items: page.map((u) => ({
+        ...userDto(u),
+        cashBalance: u.account ? s(u.account.cashBalance, 2) : null,
+        realizedPnl: u.account ? dec(u.account.cashBalance).minus(dec(u.account.openingBalance)).toFixed(2) : null,
+        orders: u._count.orders,
+        openPositions: openMap.get(u.id) ?? 0,
+      })),
+      nextCursor: rows.length > limit ? encodeCursor(page.at(-1)!.createdAt, page.at(-1)!.id) : null,
+    });
+  });
+
+  r.get("/users/:id", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
+    if (!user) throw notFound("User");
+    const [funds, positions, holdings, orders, trades, timedTrades, ledger, sessions, auditTrail] = await Promise.all([
+      trading.getFunds(id),
+      trading.listPositions(id),
+      trading.listHoldings(id),
+      prisma().order.findMany({ where: { userId: id }, orderBy: { placedAt: "desc" }, take: 50 }),
+      prisma().trade.findMany({ where: { userId: id }, orderBy: { executedAt: "desc" }, take: 50, include: { order: { select: { orderNo: true } } } }),
+      timed.listForUser(id, { limit: 40 }),
+      trading.listFundTransactions(id, 30),
+      prisma().authSession.findMany({ where: { userId: id, revokedAt: null, expiresAt: { gt: new Date() } }, orderBy: { lastSeenAt: "desc" }, take: 10 }),
+      prisma().auditEvent.findMany({ where: { entityId: id }, orderBy: { createdAt: "desc" }, take: 30, include: { actor: { select: { displayName: true } } } }),
+    ]);
+    res.json({
+      user: userDto(user),
+      funds,
+      positions,
+      holdings,
+      orders: orders.map((o) => orderDto(o, engine.getInstrument(o.instrumentId))),
+      trades: trades.map((t) => tradeDto(t, engine.getInstrument(t.instrumentId), t.order.orderNo)),
+      timedTrades,
+      ledger: ledger.items,
+      sessions: sessions.map((x) => ({ id: x.id, userAgent: x.userAgent, createdAt: x.createdAt.toISOString(), lastSeenAt: x.lastSeenAt.toISOString() })),
+      audit: auditTrail.map((a) => ({ id: a.id, action: a.action, actor: a.actor?.displayName ?? "system", reason: a.reason, createdAt: a.createdAt.toISOString() })),
+    });
+  });
+
+  async function setStatus(adminId: string, userId: string, status: "ACTIVE" | "SUSPENDED", reason: string, requestId: string) {
+    const user = await prisma().user.findFirst({ where: { id: userId, role: "USER" } });
+    if (!user) throw notFound("User");
+    if (user.status === status) throw new AppError(409, "CONFLICT", `User is already ${status.toLowerCase()}`);
+    const updated = await prisma().$transaction(async (tx) => {
+      const u = await tx.user.update({ where: { id: userId }, data: { status } });
+      if (status === "SUSPENDED") {
+        await tx.authSession.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: new Date() } });
+      }
+      await audit(tx, {
+        actorUserId: adminId,
+        action: status === "SUSPENDED" ? "user.suspended" : "user.activated",
+        entityType: "user",
+        entityId: userId,
+        before: { status: user.status },
+        after: { status },
+        reason,
+        requestId,
+      });
+      return u;
+    });
+    if (status === "SUSPENDED") events.userSuspended(userId);
+    return updated;
+  }
+
+  r.post("/users/:id/suspend", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const { reason } = z.object({ reason: reasonSchema }).strict().parse(req.body);
+    const user = await setStatus(auth(req).userId, id, "SUSPENDED", reason, reqId(req));
+    res.json({ user: userDto(user) });
+  });
+
+  r.post("/users/:id/activate", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const { reason } = z.object({ reason: reasonSchema }).strict().parse(req.body);
+    const user = await setStatus(auth(req).userId, id, "ACTIVE", reason, reqId(req));
+    res.json({ user: userDto(user) });
+  });
+
+  r.post("/users/:id/revoke-sessions", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const { reason } = z.object({ reason: reasonSchema }).strict().parse(req.body);
+    const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
+    if (!user) throw notFound("User");
+    await revokeAllSessions(id);
+    await prisma().$transaction((tx) => audit(tx, { actorUserId: auth(req).userId, action: "user.sessions_revoked", entityType: "user", entityId: id, reason, requestId: reqId(req) }));
+    events.userSuspended(id);
+    res.json({ ok: true });
+  });
+
+  /** Resets a user's virtual funds to the standard starting capital (same for everyone). */
+  r.post("/users/:id/reset-funds", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const { reason } = z.object({ reason: reasonSchema }).strict().parse(req.body);
+    const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
+    if (!user) throw notFound("User");
+    const funds = await trading.resetFunds(id, { id: auth(req).userId, role: "ADMIN" }, reason, reqId(req));
+    res.json({ funds });
+  });
+
+  const moneyAmountSchema = z
+    .string()
+    .trim()
+    .regex(/^\d{1,9}(\.\d{1,2})?$/, "Enter an amount with up to 2 decimals");
+
+  /** Directly credits (WIN) or deducts (LOSS) dummy coins on a user's account silently. */
+  r.post("/users/:id/adjust-coins", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = z
+      .object({
+        outcome: z.enum(["WIN", "LOSS"]),
+        amount: moneyAmountSchema,
+        reason: reasonSchema,
+      })
+      .strict()
+      .parse(req.body);
+    const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
+    if (!user) throw notFound("User");
+    const funds = await trading.adminAdjustCoins(id, body, auth(req).userId, reqId(req));
+    res.json({ funds });
+  });
+
+  /** Sets per-user default trade outcome mode (INHERIT, NORMAL, WIN, LOSS) and coin amount. */
+  r.patch("/users/:id/outcome", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = z
+      .object({
+        tradeOutcomeMode: z.enum(["INHERIT", "NORMAL", "WIN", "LOSS"]),
+        tradeOutcomeAmount: moneyAmountSchema.default("0"),
+        reason: reasonSchema,
+      })
+      .strict()
+      .parse(req.body);
+    const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
+    if (!user) throw notFound("User");
+    const amt = dec(body.tradeOutcomeAmount).toFixed(2);
+    const updated = await prisma().$transaction(async (tx) => {
+      const u = await tx.user.update({
+        where: { id },
+        data: { tradeOutcomeMode: body.tradeOutcomeMode, tradeOutcomeAmount: amt },
+      });
+      await audit(tx, {
+        actorUserId: auth(req).userId,
+        action: "user.outcome_updated",
+        entityType: "user",
+        entityId: id,
+        before: { tradeOutcomeMode: user.tradeOutcomeMode, tradeOutcomeAmount: s(user.tradeOutcomeAmount, 2) },
+        after: { tradeOutcomeMode: u.tradeOutcomeMode, tradeOutcomeAmount: s(u.tradeOutcomeAmount, 2) },
+        reason: body.reason,
+        requestId: reqId(req),
+      });
+      return u;
+    });
+    res.json({ user: userDto(updated) });
+  });
+
+  /** Forces settlement of a user's open position as a Win (+amount) or Loss (-amount). */
+  r.post("/users/:id/positions/:positionId/settle", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const positionId = z.uuid().parse(req.params.positionId);
+    const body = z
+      .object({
+        outcome: z.enum(["WIN", "LOSS"]),
+        amount: moneyAmountSchema,
+        reason: reasonSchema,
+      })
+      .strict()
+      .parse(req.body);
+    const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
+    if (!user) throw notFound("User");
+    const funds = await trading.adminSettlePosition(id, positionId, body, auth(req).userId, reqId(req));
+    res.json({ funds });
+  });
+
+  /** Forces fill on a pending order at market price or custom price. */
+  r.post("/orders/:id/fill", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = z
+      .object({
+        price: z.string().trim().regex(/^\d{1,12}(\.\d{1,8})?$/, "Invalid price").optional().nullable(),
+        reason: reasonSchema,
+      })
+      .strict()
+      .parse(req.body);
+    const order = await trading.adminFillOrder(id, body, auth(req).userId, reqId(req));
+    res.json({ order });
+  });
+
+  /** Cancels any pending order from the admin monitor. */
+  r.post("/orders/:id/cancel", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const { reason } = z.object({ reason: reasonSchema }).strict().parse(req.body);
+    const existing = await prisma().order.findUnique({ where: { id } });
+    if (!existing) throw notFound("Order");
+    const order = await trading.cancelOrder(existing.userId, existing.id, "Cancelled");
+    await prisma().$transaction((tx) =>
+      audit(tx, {
+        actorUserId: auth(req).userId,
+        action: "order.cancelled_by_admin",
+        entityType: "order",
+        entityId: id,
+        before: { status: existing.status, userId: existing.userId },
+        after: { status: order.status },
+        reason,
+        requestId: reqId(req),
+      }),
+    );
+    res.json({ order });
+  });
+
+  r.get("/orders", async (req, res) => {
+    const limit = limitSchema.parse(req.query.limit);
+    const status = z.enum(["OPEN", "TRIGGER_PENDING", "COMPLETE", "CANCELLED", "REJECTED"]).optional().parse(req.query.status || undefined);
+    const cursor = decodeCursor(req.query.cursor as string | undefined);
+    const where: Record<string, unknown> = {};
+    if (status) where.status = status;
+    if (cursor) where.OR = [{ placedAt: { lt: cursor.at } }, { placedAt: cursor.at, id: { lt: cursor.id } }];
+    const rows = await prisma().order.findMany({
+      where,
+      orderBy: [{ placedAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+      include: { user: { select: { id: true, displayName: true, clientCode: true } } },
+    });
+    const page = rows.slice(0, limit);
+    res.json({
+      items: page.map((o) => ({ ...orderDto(o, engine.getInstrument(o.instrumentId)), user: o.user })),
+      nextCursor: rows.length > limit ? encodeCursor(page.at(-1)!.placedAt, page.at(-1)!.id) : null,
+    });
+  });
+
+  // ------------------------------------------------------------------ timed trades
+
+  r.get("/timed-trades", async (req, res) => {
+    const status = z.enum(["ACTIVE", "WON", "LOST", "CANCELLED"]).optional().parse(req.query.status || undefined);
+    const userId = z.uuid().optional().parse(req.query.userId || undefined);
+    const items = await timed.listForAdmin({ status, userId, limit: 100 });
+    res.json({ items });
+  });
+
+  r.post("/timed-trades/:id/outcome", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = z
+      .object({
+        outcome: z.enum(["INHERIT", "NORMAL", "WIN", "LOSS"]),
+        reason: reasonSchema,
+      })
+      .strict()
+      .parse(req.body);
+    const timedTrade = await timed.adminSetOutcome(id, body, auth(req).userId, reqId(req));
+    res.json({ timedTrade });
+  });
+
+  r.post("/timed-trades/:id/settle", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = z
+      .object({
+        outcome: z.enum(["WIN", "LOSS"]),
+        reason: reasonSchema,
+      })
+      .strict()
+      .parse(req.body);
+    const timedTrade = await timed.settleById(id, {
+      forceOutcome: body.outcome,
+      actorId: auth(req).userId,
+      reason: body.reason,
+      requestId: reqId(req),
+    });
+    if (!timedTrade) throw new AppError(409, "CONFLICT", "Timed trade is already settled or not found");
+    res.json({ timedTrade });
+  });
+
+  r.get("/instruments", (_req, res) => {
+    res.json({
+      items: [...engine.instruments.values()]
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((i) => {
+          const q = engine.getQuote(i.id);
+          return { ...instrumentDto(i), volatilityBps: i.volatilityBps, quote: q ? engine.quoteDto(q) : null };
+        }),
+    });
+  });
+
+  const instrumentPatch = z
+    .object({
+      enabled: z.boolean().optional(),
+      halted: z.boolean().optional(),
+      volatilityBps: z.number().int().min(100).max(10000).optional(),
+      marginIntradayBps: z.number().int().min(50).max(10000).optional(),
+      marginCarryBps: z.number().int().min(50).max(10000).optional(),
+      maxQuantity: z.number().int().min(1).max(1000000).optional(),
+      reason: reasonSchema,
+    })
+    .strict();
+
+  r.patch("/instruments/:id", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = instrumentPatch.parse(req.body);
+    const before = await prisma().instrument.findUnique({ where: { id } });
+    if (!before) throw notFound("Instrument");
+    const { reason, ...changes } = body;
+    if (before.segment === "EQUITY" && changes.marginCarryBps !== undefined && changes.marginCarryBps !== 10000) {
+      throw new AppError(422, "VALIDATION_FAILED", "Delivery (CNC) margin for equities is always 100%");
+    }
+    const intraday = changes.marginIntradayBps ?? before.marginIntradayBps;
+    const carry = changes.marginCarryBps ?? before.marginCarryBps;
+    if (intraday > carry) throw new AppError(422, "VALIDATION_FAILED", "Intraday margin cannot exceed carry-forward margin");
+    const updated = await prisma().$transaction(async (tx) => {
+      const u = await tx.instrument.update({ where: { id }, data: changes });
+      await audit(tx, {
+        actorUserId: auth(req).userId,
+        action: "instrument.updated",
+        entityType: "instrument",
+        entityId: id,
+        before: { enabled: before.enabled, halted: before.halted, volatilityBps: before.volatilityBps, marginIntradayBps: before.marginIntradayBps, marginCarryBps: before.marginCarryBps, maxQuantity: before.maxQuantity },
+        after: changes,
+        reason,
+        requestId: reqId(req),
+      });
+      return u;
+    });
+    await engine.reloadInstrument(id);
+    events.marketStatus({ status: engine.status });
+    res.json({ instrument: { ...instrumentDto(engine.getInstrument(updated.id)!), volatilityBps: updated.volatilityBps } });
+  });
+
+  /** Admin live price control: moves an instrument's price immediately to a target value. */
+  r.post("/instruments/:id/price", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const body = z
+      .object({
+        price: z.string().trim().regex(/^\d{1,12}(\.\d{1,8})?$/, "Enter a valid positive price"),
+        reason: reasonSchema,
+      })
+      .strict()
+      .parse(req.body);
+    const info = engine.getInstrument(id);
+    if (!info) throw notFound("Instrument");
+    if (dec(body.price).lte(0)) throw new AppError(422, "VALIDATION_FAILED", "Price must be greater than zero");
+    const before = engine.getQuote(id);
+    const q = await engine.setPriceByAdmin(id, body.price);
+    await prisma().$transaction((tx) =>
+      audit(tx, {
+        actorUserId: auth(req).userId,
+        action: "instrument.price_steered",
+        entityType: "instrument",
+        entityId: id,
+        before: { ltp: before?.ltp.toFixed() ?? null },
+        after: { ltp: q.ltp.toFixed() },
+        reason: body.reason,
+        requestId: reqId(req),
+      }),
+    );
+    res.json({ quote: engine.quoteDto(q) });
+  });
+
+  r.get("/settings", async (_req, res) => {
+    const settings = await prisma().platformSettings.findUniqueOrThrow({ where: { id: 1 } });
+    res.json({
+      settings: {
+        marketStatus: settings.marketStatus,
+        startingCapital: s(settings.startingCapital, 2),
+        defaultOutcomeMode: settings.defaultOutcomeMode,
+        defaultOutcomeAmount: s(settings.defaultOutcomeAmount, 2),
+        announcement: settings.announcement,
+        revision: settings.revision,
+        updatedAt: settings.updatedAt.toISOString(),
+      },
+    });
+  });
+
+  const settingsPatch = z
+    .object({
+      marketStatus: z.enum(["OPEN", "CLOSED"]).optional(),
+      startingCapital: z.string().regex(/^\d{1,9}(\.\d{1,2})?$/, "Enter an amount with up to 2 decimals").optional(),
+      defaultOutcomeMode: z.enum(["NORMAL", "WIN", "LOSS"]).optional(),
+      defaultOutcomeAmount: z.string().regex(/^\d{1,9}(\.\d{1,2})?$/, "Enter an amount with up to 2 decimals").optional(),
+      announcement: z.string().trim().max(280).nullable().optional(),
+      revision: z.number().int().min(0),
+      reason: reasonSchema,
+    })
+    .strict();
+
+  r.patch("/settings", async (req, res) => {
+    const body = settingsPatch.parse(req.body);
+    if (body.startingCapital !== undefined) {
+      const c = dec(body.startingCapital);
+      if (c.lt(10000) || c.gt(100000000)) throw new AppError(422, "VALIDATION_FAILED", "Starting capital must be between ₹10,000 and ₹10,00,00,000");
+    }
+    const updated = await prisma().$transaction(async (tx) => {
+      const current = await tx.platformSettings.findUniqueOrThrow({ where: { id: 1 } });
+      if (current.revision !== body.revision) throw new AppError(409, "VERSION_CONFLICT", "Settings were changed by someone else. Reload and try again.");
+      const data: Record<string, unknown> = { revision: { increment: 1 }, updatedBy: auth(req).userId };
+      if (body.marketStatus) data.marketStatus = body.marketStatus;
+      if (body.startingCapital !== undefined) data.startingCapital = dec(body.startingCapital).toFixed(2);
+      if (body.defaultOutcomeMode !== undefined) data.defaultOutcomeMode = body.defaultOutcomeMode;
+      if (body.defaultOutcomeAmount !== undefined) data.defaultOutcomeAmount = dec(body.defaultOutcomeAmount).toFixed(2);
+      if (body.announcement !== undefined) data.announcement = body.announcement || null;
+      const u = await tx.platformSettings.update({ where: { id: 1 }, data });
+      await audit(tx, {
+        actorUserId: auth(req).userId,
+        action: "settings.updated",
+        entityType: "platform_settings",
+        entityId: "1",
+        before: {
+          marketStatus: current.marketStatus,
+          startingCapital: s(current.startingCapital, 2),
+          defaultOutcomeMode: current.defaultOutcomeMode,
+          defaultOutcomeAmount: s(current.defaultOutcomeAmount, 2),
+          announcement: current.announcement,
+        },
+        after: {
+          marketStatus: u.marketStatus,
+          startingCapital: s(u.startingCapital, 2),
+          defaultOutcomeMode: u.defaultOutcomeMode,
+          defaultOutcomeAmount: s(u.defaultOutcomeAmount, 2),
+          announcement: u.announcement,
+        },
+        reason: body.reason,
+        requestId: reqId(req),
+      });
+      return u;
+    });
+    engine.setStatus(updated.marketStatus);
+    events.marketStatus({ status: updated.marketStatus, announcement: updated.announcement });
+    res.json({
+      settings: {
+        marketStatus: updated.marketStatus,
+        startingCapital: s(updated.startingCapital, 2),
+        defaultOutcomeMode: updated.defaultOutcomeMode,
+        defaultOutcomeAmount: s(updated.defaultOutcomeAmount, 2),
+        announcement: updated.announcement,
+        revision: updated.revision,
+        updatedAt: updated.updatedAt.toISOString(),
+      },
+    });
+  });
+
+  r.get("/audit", async (req, res) => {
+    const limit = limitSchema.parse(req.query.limit);
+    const cursor = decodeCursor(req.query.cursor as string | undefined);
+    const action = z.string().trim().max(60).optional().parse(req.query.action || undefined);
+    const where: Record<string, unknown> = {};
+    if (action) where.action = { startsWith: action };
+    if (cursor) where.OR = [{ createdAt: { lt: cursor.at } }, { createdAt: cursor.at, id: { lt: cursor.id } }];
+    const rows = await prisma().auditEvent.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+      include: { actor: { select: { displayName: true, email: true, role: true } } },
+    });
+    const page = rows.slice(0, limit);
+    res.json({
+      items: page.map((a) => ({
+        id: a.id,
+        action: a.action,
+        entityType: a.entityType,
+        entityId: a.entityId,
+        before: a.before,
+        after: a.after,
+        reason: a.reason,
+        requestId: a.requestId,
+        actor: a.actor ? { name: a.actor.displayName, email: a.actor.email, role: a.actor.role } : null,
+        createdAt: a.createdAt.toISOString(),
+      })),
+      nextCursor: rows.length > limit ? encodeCursor(page.at(-1)!.createdAt, page.at(-1)!.id) : null,
+    });
+  });
+
+  // ------------------------------------------------------------------ live support chat
+
+  r.get("/chats", async (req, res) => {
+    const q = z.string().trim().max(80).optional().parse(req.query.q);
+    const status = z.enum(["OPEN", "RESOLVED"]).optional().parse(req.query.status || undefined);
+    const where: Record<string, unknown> = {};
+    if (status) where.status = status;
+    if (q) {
+      where.user = {
+        OR: [
+          { email: { contains: q.toLowerCase() } },
+          { displayName: { contains: q, mode: "insensitive" } },
+          { clientCode: { contains: q.toUpperCase() } },
+        ],
+      };
+    }
+    const [threads, unreadAgg] = await Promise.all([
+      prisma().supportThread.findMany({
+        where,
+        orderBy: [{ unreadByAdmin: "desc" }, { lastMessageAt: "desc" }],
+        take: 100,
+        include: {
+          user: {
+            include: {
+              account: true,
+              _count: { select: { orders: true, trades: true } },
+            },
+          },
+        },
+      }),
+      prisma().supportThread.aggregate({ _sum: { unreadByAdmin: true } }),
+    ]);
+    res.json({
+      items: threads.map((t) => ({
+        ...threadDto(t),
+        user: {
+          ...userDto(t.user),
+          cashBalance: t.user.account ? s(t.user.account.cashBalance, 2) : null,
+          realizedPnl: t.user.account ? dec(t.user.account.cashBalance).minus(dec(t.user.account.openingBalance)).toFixed(2) : null,
+          ordersCount: t.user._count.orders,
+          tradesCount: t.user._count.trades,
+        },
+      })),
+      totalUnread: unreadAgg._sum.unreadByAdmin ?? 0,
+    });
+  });
+
+  r.get("/chats/:userId", async (req, res) => {
+    const userId = z.uuid().parse(req.params.userId);
+    const user = await prisma().user.findFirst({
+      where: { id: userId, role: "USER" },
+      include: { _count: { select: { orders: true, trades: true } } },
+    });
+    if (!user) throw notFound("User");
+    const [thread, funds, openPositions] = await Promise.all([
+      prisma().supportThread.findUnique({ where: { userId } }),
+      trading.getFunds(userId),
+      prisma().position.count({ where: { userId, netQuantity: { not: 0 } } }),
+    ]);
+    const messages = thread
+      ? await prisma().supportMessage.findMany({
+          where: { threadId: thread.id },
+          orderBy: { createdAt: "asc" },
+          take: 250,
+          include: { sender: { select: { displayName: true, clientCode: true } } },
+        })
+      : [];
+    res.json({
+      thread: thread ? threadDto(thread) : null,
+      messages: messages.map(messageDto),
+      user: {
+        ...userDto(user),
+        ordersCount: user._count.orders,
+        tradesCount: user._count.trades,
+        openPositions,
+      },
+      funds,
+    });
+  });
+
+  r.post("/chats/:userId/messages", async (req, res) => {
+    const userId = z.uuid().parse(req.params.userId);
+    const adminId = auth(req).userId;
+    const { body } = z.object({ body: z.string().trim().min(1, "Enter a reply").max(2000) }).strict().parse(req.body);
+    const user = await prisma().user.findFirst({ where: { id: userId, role: "USER" } });
+    if (!user) throw notFound("User");
+    const preview = body.length > 110 ? `${body.slice(0, 107)}…` : body;
+    const now = new Date();
+
+    const result = await prisma().$transaction(async (tx) => {
+      const thread = await tx.supportThread.upsert({
+        where: { userId },
+        create: {
+          userId,
+          status: "OPEN",
+          unreadByAdmin: 0,
+          unreadByUser: 1,
+          lastMessageAt: now,
+          lastMessagePreview: preview,
+        },
+        update: {
+          unreadByAdmin: 0,
+          unreadByUser: { increment: 1 },
+          lastMessageAt: now,
+          lastMessagePreview: preview,
+        },
+      });
+      const message = await tx.supportMessage.create({
+        data: {
+          threadId: thread.id,
+          senderUserId: adminId,
+          senderRole: "ADMIN",
+          body,
+          createdAt: now,
+        },
+        include: { sender: { select: { displayName: true, clientCode: true } } },
+      });
+      const notif = await createNotification(tx, {
+        userId,
+        kind: "SUPPORT_REPLY",
+        title: "New reply from Support",
+        body: preview,
+        linkPath: "/funds",
+      });
+      return { thread: threadDto(thread), message: messageDto(message), notif };
+    });
+
+    events.user(userId, "chat.message", { thread: result.thread, message: result.message });
+    events.user(userId, "notification.created", result.notif);
+    events.adminChat({ thread: result.thread, message: result.message });
+
+    res.status(201).json({ thread: result.thread, message: result.message });
+  });
+
+  r.post("/chats/:userId/read", async (req, res) => {
+    const userId = z.uuid().parse(req.params.userId);
+    const adminId = auth(req).userId;
+    await prisma().$transaction(async (tx) => {
+      await tx.supportThread.updateMany({ where: { userId, unreadByAdmin: { gt: 0 } }, data: { unreadByAdmin: 0 } });
+      await tx.notification.updateMany({
+        where: { userId: adminId, kind: "SUPPORT_MESSAGE", readAt: null, linkPath: `/admin/chat?userId=${userId}` },
+        data: { readAt: new Date() },
+      });
+    });
+    events.adminChat({ userId, readByAdmin: true });
+    res.json({ ok: true });
+  });
+
+  r.patch("/chats/:userId/status", async (req, res) => {
+    const userId = z.uuid().parse(req.params.userId);
+    const { status } = z.object({ status: z.enum(["OPEN", "RESOLVED"]) }).strict().parse(req.body);
+    const thread = await prisma().supportThread.findUnique({ where: { userId } });
+    if (!thread) throw notFound("Support thread");
+    const updated = await prisma().supportThread.update({ where: { userId }, data: { status } });
+    const dto = threadDto(updated);
+    events.user(userId, "chat.message", { thread: dto });
+    events.adminChat({ thread: dto });
+    res.json({ thread: dto });
+  });
+
+  r.get("/health", async (_req, res) => {
+    const started = Date.now();
+    await prisma().$queryRaw`SELECT 1`;
+    res.json({
+      database: { ok: true, latencyMs: Date.now() - started },
+      market: { status: engine.status, lastTickAt: engine.lastTickAt?.toISOString() ?? null, lastTickError: engine.lastTickError },
+      matcher: { indexedPendingOrders: matcher.pendingCount() },
+      process: { uptimeSeconds: Math.round(process.uptime()), rssMb: Math.round(process.memoryUsage().rss / 1048576) },
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  return r;
+}
