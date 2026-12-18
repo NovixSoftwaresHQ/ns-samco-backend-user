@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { config } from "../config.ts";
 import { prisma } from "../db.ts";
 
@@ -69,6 +69,44 @@ export function cookieOptions(expiresAt?: Date) {
     sameSite: (config.COOKIE_SECURE ? "none" : "lax") as "none" | "lax",
     path: "/",
     ...(expiresAt ? { expires: expiresAt } : {}),
+  };
+}
+
+const SOCKET_KEY = createHash("sha256")
+  .update(process.env.SOCKET_SECRET || config.DATABASE_URL)
+  .digest();
+
+/** Issues a short-lived HMAC-signed WebSocket handshake token tied to the session ID. */
+export function issueSocketToken(sessionId: string): string {
+  const exp = Date.now() + 5 * 60_000;
+  const payload = `${sessionId}.${exp}`;
+  const sig = createHmac("sha256", SOCKET_KEY).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+export async function resolveSocketToken(token: unknown): Promise<SessionUser | null> {
+  if (typeof token !== "string" || token.length < 20 || token.length > 200) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [sessionId, expStr, sig] = parts;
+  if (!sessionId || !expStr || !sig) return null;
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || exp <= Date.now()) return null;
+  const expected = createHmac("sha256", SOCKET_KEY).update(`${sessionId}.${expStr}`).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  const session = await prisma().authSession.findUnique({ where: { id: sessionId }, include: { user: true } });
+  if (!session || session.revokedAt || session.expiresAt <= new Date()) return null;
+  if (session.user.status !== "ACTIVE") return null;
+  return {
+    sessionId: session.id,
+    userId: session.userId,
+    role: session.user.role,
+    status: session.user.status,
+    email: session.user.email,
+    displayName: session.user.displayName,
+    clientCode: session.user.clientCode,
   };
 }
 

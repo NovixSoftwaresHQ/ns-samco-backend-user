@@ -6,7 +6,7 @@ import { PageHeader } from "@/components/admin/AdminShell";
 import { PhoneOtpFeed } from "@/components/admin/PhoneOtpFeed";
 import { Pnl } from "@/components/ui/Change";
 import { Card, Empty, Spinner } from "@/components/ui/Empty";
-import { api } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import { fmtDate, fmtMoney } from "@/lib/format";
 import type { User } from "@/lib/types";
 
@@ -16,6 +16,7 @@ export default function AdminUsersPage() {
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<"" | "ACTIVE" | "PENDING" | "SUSPENDED">("");
   const [data, setData] = useState<{ items: Row[]; next: string | null } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(
     async (cursor?: string) => {
@@ -23,8 +24,13 @@ export default function AdminUsersPage() {
       if (q.trim()) params.set("q", q.trim());
       if (status) params.set("status", status);
       if (cursor) params.set("cursor", cursor);
-      const r = await api<{ items: Row[]; nextCursor: string | null }>(`/admin/users?${params}`);
-      setData((d) => ({ items: cursor && d ? [...d.items, ...r.items] : r.items, next: r.nextCursor }));
+      setErr(null);
+      try {
+        const r = await api<{ items: Row[]; nextCursor: string | null }>(`/admin/users?${params}`);
+        setData((d) => ({ items: cursor && d ? [...d.items, ...r.items] : r.items, next: r.nextCursor }));
+      } catch (e) {
+        setErr(errorMessage(e));
+      }
     },
     [q, status],
   );
@@ -55,7 +61,9 @@ export default function AdminUsersPage() {
         </select>
       </div>
       <Card>
-        {data === null ? (
+        {err ? (
+          <Empty title="Could not load users" body={err} />
+        ) : data === null ? (
           <Spinner />
         ) : data.items.length === 0 ? (
           <Empty title="No users found" />

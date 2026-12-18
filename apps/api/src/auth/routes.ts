@@ -8,7 +8,7 @@ import { reqId } from "../lib/http.ts";
 import { createTradingUser, userDto } from "./accounts.ts";
 import { auth, rateLimit, requireAuth } from "./middleware.ts";
 import { dummyVerify, hashPassword, verifyPassword } from "./password.ts";
-import { cookieOptions, createSession, revokeAllSessions, revokeSession } from "./sessions.ts";
+import { cookieOptions, createSession, issueSocketToken, revokeAllSessions, revokeSession } from "./sessions.ts";
 import { events } from "../events.ts";
 import { createNotification } from "../notifications/service.ts";
 
@@ -244,6 +244,10 @@ export function authRouter(): Router {
   r.get("/me", requireAuth, async (req, res) => {
     const user = await prisma().user.findUniqueOrThrow({ where: { id: auth(req).userId } });
     res.json({ user: userDto(user), serverTime: new Date().toISOString() });
+  });
+
+  r.get("/socket-token", requireAuth, (req, res) => {
+    res.json({ token: issueSocketToken(auth(req).sessionId) });
   });
 
   r.patch("/profile", requireAuth, async (req, res) => {

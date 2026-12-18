@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from "node:http";
 import { Server } from "socket.io";
 import { config } from "../config.ts";
-import { readCookie, resolveSession, type SessionUser } from "../auth/sessions.ts";
+import { readCookie, resolveSession, resolveSocketToken, type SessionUser } from "../auth/sessions.ts";
 import { events, type UserEvent } from "../events.ts";
 import type { LiveQuote, MarketEngine } from "../market/engine.ts";
 
@@ -26,8 +26,9 @@ export function attachRealtime(server: HttpServer, engine: MarketEngine): Server
     try {
       const origin = socket.handshake.headers.origin;
       if (origin && !config.allowedOrigins.includes(origin)) return next(new Error("origin not allowed"));
-      const token = readCookie(socket.handshake.headers.cookie, config.sessionCookieName);
-      const session = await resolveSession(token);
+      const authToken = socket.handshake.auth?.token;
+      const cookieToken = readCookie(socket.handshake.headers.cookie, config.sessionCookieName);
+      const session = (await resolveSocketToken(authToken)) ?? (await resolveSession(cookieToken));
       if (!session) return next(new Error("unauthenticated"));
       socket.data.session = session;
       next();

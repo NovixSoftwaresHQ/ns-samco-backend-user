@@ -57,11 +57,11 @@ export function createApp(deps: AppDeps): Express {
   api.use(csrfProtection);
   api.use("/auth", authRouter());
   api.use("/market", marketRouter(deps.engine));
-  api.use(optionsRouter(deps.engine));
   api.use("/admin", adminRouter(deps));
   // Root-mounted routers apply router-level guards to everything that reaches
   // them, so order matters: any-role routes first, then USER-only routes.
   api.use(notificationsRouter());
+  api.use(optionsRouter(deps.engine));
   api.use(tradingRouter(deps.trading));
   api.use(timedRouter(deps.timed));
   api.use(gttRouter(deps.gtt));

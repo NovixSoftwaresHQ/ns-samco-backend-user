@@ -58,7 +58,16 @@ export function LiveProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void loadSnapshot().catch(() => setConnection("offline"));
-    const socket = io(socketUrl(), { path: "/socket.io", withCredentials: true, transports: ["websocket", "polling"] });
+    const socket = io(socketUrl(), {
+      path: "/socket.io",
+      withCredentials: true,
+      transports: ["websocket", "polling"],
+      auth: (cb) => {
+        void api<{ token: string }>("/auth/socket-token")
+          .then((r) => cb({ token: r.token }))
+          .catch(() => cb({}));
+      },
+    });
     socketRef.current = socket;
     let first = true;
     socket.on("connect", () => {
