@@ -3,6 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError } from "@/lib/api";
+import { landingOrigin, setInitialSocketToken } from "@/lib/bootstrap";
 import type { Role, User } from "@/lib/types";
 
 interface SessionValue {
@@ -19,7 +20,7 @@ export function useSession(): SessionValue {
   return v;
 }
 
-/** Loads the signed-in user and keeps each role inside its own dashboard. Server-side checks remain authoritative. */
+/** Loads the signed-in user (or exchanges a landing-page handoff token) and keeps each role inside its own dashboard. */
 export function SessionProvider({ role, children }: { role: Role; children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -28,9 +29,24 @@ export function SessionProvider({ role, children }: { role: Role; children: Reac
 
   useEffect(() => {
     let cancelled = false;
-    api<{ user: User }>("/auth/me")
-      .then(({ user }) => {
+    const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+    const handoff = params?.get("handoff");
+
+    if (handoff && typeof window !== "undefined") {
+      params!.delete("handoff");
+      const cleanQuery = params!.toString();
+      const nextUrl = `${window.location.pathname}${cleanQuery ? `?${cleanQuery}` : ""}${window.location.hash}`;
+      window.history.replaceState(null, "", nextUrl);
+    }
+
+    const loadAuth = handoff
+      ? api<{ user: User; socketToken?: string }>("/auth/exchange-handoff", { method: "POST", body: { token: handoff } })
+      : api<{ user: User; socketToken?: string }>("/auth/me");
+
+    loadAuth
+      .then(({ user, socketToken }) => {
         if (cancelled) return;
+        setInitialSocketToken(socketToken);
         if (user.role !== role) {
           router.replace(user.role === "ADMIN" ? "/admin" : "/dashboard");
           return;
@@ -40,7 +56,11 @@ export function SessionProvider({ role, children }: { role: Role; children: Reac
       .catch((err) => {
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
-          router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+          if (role === "ADMIN") {
+            router.replace(`/login?admin=1&next=${encodeURIComponent(pathname)}`);
+          } else {
+            window.location.replace(`${landingOrigin()}/#/login`);
+          }
         } else {
           setError(err instanceof Error ? err.message : "Could not load your session");
         }
@@ -55,9 +75,13 @@ export function SessionProvider({ role, children }: { role: Role; children: Reac
     try {
       await api("/auth/logout", { method: "POST", body: {} });
     } finally {
-      router.replace("/login");
+      if (role === "ADMIN") {
+        router.replace("/login?admin=1");
+      } else {
+        window.location.replace(`${landingOrigin()}/#/login`);
+      }
     }
-  }, [router]);
+  }, [role, router]);
 
   const value = useMemo(() => (user ? { user, setUser, logout } : null), [user, logout]);
 

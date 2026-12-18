@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { auth, requireAdmin } from "../auth/middleware.ts";
-import { revokeAllSessions } from "../auth/sessions.ts";
+import { invalidateUserSessionCache, revokeAllSessions } from "../auth/sessions.ts";
 import { userDto } from "../auth/accounts.ts";
 import { audit } from "../audit/audit.ts";
 import { prisma } from "../db.ts";
@@ -228,7 +228,10 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
       });
       return u;
     });
-    if (status === "SUSPENDED") events.userSuspended(userId);
+    if (status === "SUSPENDED") {
+      invalidateUserSessionCache(userId);
+      events.userSuspended(userId);
+    }
     return updated;
   }
 

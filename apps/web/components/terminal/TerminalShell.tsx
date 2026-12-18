@@ -122,7 +122,7 @@ export function TerminalShell({ children }: { children: ReactNode }) {
   return (
     <ToastProvider>
       <SessionProvider role="USER">
-        <LiveProvider>
+        <LiveProvider useBootstrap>
           <AccountProvider>
             <SupportChatProvider>
               <OrderWindowProvider>

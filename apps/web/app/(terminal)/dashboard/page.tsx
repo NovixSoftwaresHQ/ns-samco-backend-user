@@ -71,16 +71,17 @@ function OverviewPill({ inst, active, onClick }: { inst: Instrument; active: boo
 function Movers() {
   const live = useLive();
   const openOrder = useOrderWindow();
-  useQuotesVersion();
-  const rows = live.instruments
-    .filter((i) => i.tradable)
-    .map((i) => ({ inst: i, q: quotesStore.get(i.id) }))
-    .filter((r) => r.q)
-    .sort((a, b) => Number(b.q!.changePct) - Number(a.q!.changePct));
-  const gainers = rows.slice(0, 5);
-  const losers = rows.slice(-5).reverse();
+  const qv = useQuotesVersion();
+  const { gainers, losers } = useMemo(() => {
+    const rows = live.instruments
+      .filter((i) => i.tradable)
+      .map((i) => ({ inst: i, q: quotesStore.get(i.id) }))
+      .filter((r) => r.q)
+      .sort((a, b) => Number(b.q!.changePct) - Number(a.q!.changePct));
+    return { gainers: rows.slice(0, 5), losers: rows.slice(-5).reverse() };
+  }, [live.instruments, qv]);
 
-  const List = ({ title, items }: { title: string; items: typeof rows }) => (
+  const List = ({ title, items }: { title: string; items: typeof gainers }) => (
     <Card title={title}>
       <ul className="divide-y divide-line px-2 py-1">
         {items.map(({ inst, q }) => {

@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { io, type Socket } from "socket.io-client";
 import { api } from "@/lib/api";
+import { consumeInitialSocketToken, fetchTerminalBootstrap } from "@/lib/bootstrap";
 import { quotesStore } from "@/lib/quotes-store";
 import type { Instrument, Platform, Quote } from "@/lib/types";
 
@@ -37,7 +38,7 @@ function socketUrl(): string {
  * Market-wide data (instruments, simulated quotes, platform status) and the
  * authenticated Socket.IO connection. Rooms are chosen by the server.
  */
-export function LiveProvider({ children }: { children: ReactNode }) {
+export function LiveProvider({ children, useBootstrap = false }: { children: ReactNode; useBootstrap?: boolean }) {
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [platform, setPlatform] = useState<Platform | null>(null);
   const [connection, setConnection] = useState<Connection>("connecting");
@@ -45,7 +46,14 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   const socketRef = useRef<Socket | null>(null);
   const handlers = useRef(new Map<string, Set<(d: any) => void>>());
 
-  const loadSnapshot = useCallback(async () => {
+  const loadSnapshot = useCallback(async (fromBootstrap = false) => {
+    if (fromBootstrap) {
+      const b = await fetchTerminalBootstrap();
+      setInstruments(b.market.instruments);
+      quotesStore.setMany(b.market.quotes);
+      setPlatform(b.market.platform);
+      return;
+    }
     const [inst, quotes, plat] = await Promise.all([
       api<{ items: Instrument[] }>("/market/instruments"),
       api<{ items: Quote[] }>("/market/quotes"),
@@ -57,12 +65,17 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    void loadSnapshot().catch(() => setConnection("offline"));
+    void loadSnapshot(useBootstrap).catch(() => setConnection("offline"));
     const socket = io(socketUrl(), {
       path: "/socket.io",
       withCredentials: true,
       transports: ["websocket", "polling"],
       auth: (cb) => {
+        const initial = consumeInitialSocketToken();
+        if (initial) {
+          cb({ token: initial });
+          return;
+        }
         void api<{ token: string }>("/auth/socket-token")
           .then((r) => cb({ token: r.token }))
           .catch(() => cb({}));

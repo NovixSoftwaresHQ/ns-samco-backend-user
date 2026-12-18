@@ -81,6 +81,7 @@ export function marketRouter(engine: MarketEngine): Router {
         ) d ORDER BY bucket_start ASC`;
     } else {
       const interval = `${seconds} seconds`;
+      const minBucket = new Date(to.getTime() - Math.max(query.limit * seconds * 2, 86_400) * 1000);
       rows = await prisma().$queryRaw<CandleRow[]>`
         SELECT t, open, high, low, close FROM (
           SELECT date_bin(${interval}::interval, bucket_start, TIMESTAMPTZ '2000-01-03 00:00:00+05:30') AS t,
@@ -89,7 +90,7 @@ export function marketRouter(engine: MarketEngine): Router {
                  min(low) AS low,
                  (array_agg(close ORDER BY bucket_start DESC))[1] AS close
           FROM candles
-          WHERE instrument_id = ${inst.id}::uuid AND resolution = 60 AND bucket_start < ${to}
+          WHERE instrument_id = ${inst.id}::uuid AND resolution = 60 AND bucket_start >= ${minBucket} AND bucket_start < ${to}
           GROUP BY 1 ORDER BY 1 DESC LIMIT ${query.limit}
         ) d ORDER BY t ASC`;
     }

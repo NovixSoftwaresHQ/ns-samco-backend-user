@@ -2,6 +2,7 @@ import cookieParser from "cookie-parser";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import { config } from "./config.ts";
+import { bootstrapRouter } from "./bootstrap.ts";
 import { adminRouter } from "./admin/routes.ts";
 import { alertsRouter } from "./alerts/routes.ts";
 import type { AlertService } from "./alerts/service.ts";
@@ -61,6 +62,7 @@ export function createApp(deps: AppDeps): Express {
   // Root-mounted routers apply router-level guards to everything that reaches
   // them, so order matters: any-role routes first, then USER-only routes.
   api.use(notificationsRouter());
+  api.use(bootstrapRouter(deps));
   api.use(optionsRouter(deps.engine));
   api.use(tradingRouter(deps.trading));
   api.use(timedRouter(deps.timed));

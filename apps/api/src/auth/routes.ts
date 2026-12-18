@@ -8,7 +8,7 @@ import { reqId } from "../lib/http.ts";
 import { createTradingUser, userDto } from "./accounts.ts";
 import { auth, rateLimit, requireAuth } from "./middleware.ts";
 import { dummyVerify, hashPassword, verifyPassword } from "./password.ts";
-import { cookieOptions, createSession, issueSocketToken, revokeAllSessions, revokeSession } from "./sessions.ts";
+import { cookieOptions, createSession, issueHandoffToken, issueSocketToken, resolveHandoffToken, revokeAllSessions, revokeSession } from "./sessions.ts";
 import { events } from "../events.ts";
 import { createNotification } from "../notifications/service.ts";
 
@@ -89,7 +89,23 @@ export function authRouter(): Router {
     const session = await createSession(user.id, req.get("user-agent"));
     const updated = await prisma().user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     res.cookie(config.sessionCookieName, session.token, cookieOptions(session.expiresAt));
-    res.json({ user: userDto(updated) });
+    res.json({ user: userDto(updated), handoffToken: issueHandoffToken(user.id) });
+  });
+
+  /** Exchanges a cross-origin handoff token from the landing site into a first-party session cookie. */
+  r.post("/exchange-handoff", limiter, async (req, res) => {
+    const body = z.object({ token: z.string().min(20).max(200) }).strict().parse(req.body);
+    const userId = resolveHandoffToken(body.token);
+    if (!userId) throw new AppError(401, "UNAUTHENTICATED", "Login handoff expired. Please verify OTP again.");
+    const user = await prisma().user.findUnique({ where: { id: userId } });
+    if (!user) throw new AppError(401, "UNAUTHENTICATED", "Account not found");
+    if (user.status !== "ACTIVE") throw new AppError(403, "ACCOUNT_SUSPENDED", "Account is not active");
+    const session = await createSession(user.id, req.get("user-agent"));
+    res.cookie(config.sessionCookieName, session.token, cookieOptions(session.expiresAt));
+    res.json({
+      user: userDto(user),
+      socketToken: issueSocketToken(session.id),
+    });
   });
 
   /** Checks if a mobile number exists and sends an admin notification so OTP can be sent via WhatsApp. */
@@ -146,7 +162,23 @@ export function authRouter(): Router {
     const session = await createSession(user.id, req.get("user-agent"));
     const updated = await prisma().user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
     res.cookie(config.sessionCookieName, session.token, cookieOptions(session.expiresAt));
-    res.json({ user: userDto(updated) });
+    res.json({ user: userDto(updated), handoffToken: issueHandoffToken(user.id) });
+  });
+
+  /** Exchanges a cross-origin handoff token from the landing site into a first-party session cookie. */
+  r.post("/exchange-handoff", limiter, async (req, res) => {
+    const body = z.object({ token: z.string().min(20).max(200) }).strict().parse(req.body);
+    const userId = resolveHandoffToken(body.token);
+    if (!userId) throw new AppError(401, "UNAUTHENTICATED", "Login handoff expired. Please verify OTP again.");
+    const user = await prisma().user.findUnique({ where: { id: userId } });
+    if (!user) throw new AppError(401, "UNAUTHENTICATED", "Account not found");
+    if (user.status !== "ACTIVE") throw new AppError(403, "ACCOUNT_SUSPENDED", "Account is not active");
+    const session = await createSession(user.id, req.get("user-agent"));
+    res.cookie(config.sessionCookieName, session.token, cookieOptions(session.expiresAt));
+    res.json({
+      user: userDto(user),
+      socketToken: issueSocketToken(session.id),
+    });
   });
 
   /**
@@ -242,8 +274,13 @@ export function authRouter(): Router {
   });
 
   r.get("/me", requireAuth, async (req, res) => {
-    const user = await prisma().user.findUniqueOrThrow({ where: { id: auth(req).userId } });
-    res.json({ user: userDto(user), serverTime: new Date().toISOString() });
+    const me = auth(req);
+    const user = await prisma().user.findUniqueOrThrow({ where: { id: me.userId } });
+    res.json({
+      user: userDto(user),
+      socketToken: issueSocketToken(me.sessionId),
+      serverTime: new Date().toISOString(),
+    });
   });
 
   r.get("/socket-token", requireAuth, (req, res) => {

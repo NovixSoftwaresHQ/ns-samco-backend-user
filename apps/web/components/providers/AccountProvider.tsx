@@ -2,6 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
+import { fetchTerminalBootstrap } from "@/lib/bootstrap";
 import type { Funds, Holding, Notification, Order, Position, SupportThread, TimedTrade, Watchlist } from "@/lib/types";
 import { useLive } from "./LiveProvider";
 import { useToast } from "./ToastProvider";
@@ -101,7 +102,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
-    void refresh().finally(() => setLoaded(true));
+    fetchTerminalBootstrap()
+      .then((b) => {
+        const a = b.account;
+        setFunds(a.funds);
+        setPositions(a.positions);
+        setHoldings(a.holdings);
+        setOrders(a.orders);
+        setTimedTrades(a.timedTrades);
+        setWatchlists(a.watchlists);
+        setNotifications(a.notifications);
+        setUnread(a.unread);
+        setUnreadChat(a.unreadChat);
+      })
+      .catch(() => void refresh())
+      .finally(() => setLoaded(true));
   }, [refresh]);
 
   // Re-sync everything after a socket reconnect (events may have been missed).
