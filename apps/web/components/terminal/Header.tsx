@@ -108,7 +108,7 @@ function HeaderSearch() {
         />
       </label>
       {open && results.length > 0 && (
-        <ul className="scroll-thin absolute right-0 left-0 z-50 mt-1.5 max-h-72 overflow-y-auto rounded-[var(--radius-card)] border border-line bg-panel p-1 text-text shadow-[var(--shadow)]">
+        <ul className="scroll-thin absolute right-0 left-0 z-[70] mt-1.5 max-h-72 overflow-y-auto rounded-[var(--radius-card)] border border-line bg-panel p-1 text-text shadow-[var(--shadow)]">
           {results.map((r, i) => (
             <li
               key={r.id}
@@ -212,7 +212,7 @@ function NotificationsMenu() {
         )}
       </button>
       {open && (
-        <div className="absolute right-0 z-40 mt-2 w-[min(360px,calc(100vw-1.5rem))] overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel text-text shadow-[var(--shadow)]">
+        <div className="absolute right-0 z-[70] mt-2 w-[min(360px,calc(100vw-1.5rem))] overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel text-text shadow-[var(--shadow)]">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <span className="text-[14px] font-semibold">Notifications</span>
             {account.unread > 0 && (
@@ -274,7 +274,7 @@ function UserMenu() {
         </span>
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 z-40 mt-2 w-60 overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel py-1 text-text shadow-[var(--shadow)]">
+        <div role="menu" className="absolute right-0 z-[70] mt-2 w-60 overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel py-1 text-text shadow-[var(--shadow)]">
           <div className="border-b border-line px-4 py-3">
             <p className="font-semibold text-text">{user.displayName}</p>
             <p className="truncate text-xs text-muted">{user.email}</p>
@@ -309,7 +309,7 @@ export function Header() {
   const pathname = usePathname();
   const { openChat } = useSupportChat();
   return (
-    <header className="w-full max-w-full shrink-0 overflow-hidden border-b border-white/10 bg-navy text-white">
+    <header className="relative z-40 w-full max-w-full shrink-0 border-b border-white/10 bg-navy text-white">
       {/* Row 1: Top navigation pills & account actions (375px mobile safe) */}
       <div className="flex h-12 min-w-0 items-center justify-between gap-1.5 px-2.5 sm:px-3 lg:h-13 lg:gap-3 lg:px-5">
         <Link href="/dashboard" className="mr-1 flex shrink-0 items-center lg:hidden" aria-label="Samco dashboard">

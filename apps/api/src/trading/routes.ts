@@ -66,11 +66,5 @@ export function tradingRouter(trading: TradingService): Router {
     res.json({ items: page.items, nextCursor: page.next ? encodeCursor(page.next.createdAt, page.next.id) : null });
   });
 
-  r.post("/funds/reset", async (req, res) => {
-    const me = auth(req);
-    const funds = await trading.resetFunds(me.userId, { id: me.userId, role: "USER" }, null, reqId(req));
-    res.json({ funds });
-  });
-
   return r;
 }

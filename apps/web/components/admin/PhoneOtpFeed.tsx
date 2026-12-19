@@ -19,12 +19,23 @@ export interface PhoneRequestItem {
   requestedAt: string;
 }
 
+const ONE_MINUTE_MS = 60_000;
+const FIVE_MINUTES_MS = 5 * 60_000;
+
+function formatCountdown(remainingSec: number): string {
+  const s = Math.max(0, Math.ceil(remainingSec));
+  const mm = String(Math.floor(s / 60)).padStart(2, "0");
+  const ss = String(s % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
 export function PhoneOtpFeed() {
   const live = useLive();
   const toast = useToast();
   const [items, setItems] = useState<PhoneRequestItem[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const load = useCallback(async () => {
     try {
@@ -44,8 +55,14 @@ export function PhoneOtpFeed() {
   }, [load]);
 
   useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
     return live.on("admin.otp", (ev: PhoneRequestItem) => {
       if (!ev?.phone) return;
+      setNowMs(Date.now());
       setItems((prev) => [ev, ...prev.filter((x) => x.phone !== ev.phone)].slice(0, 40));
     });
   }, [live]);
@@ -75,8 +92,9 @@ export function PhoneOtpFeed() {
     <Card
       title="Mobile OTP & Registration Requests"
       actions={
-        <span className="text-[11px] text-muted">
-          Live · Send OTP manually on WhatsApp
+        <span className="flex items-center gap-2 text-[11px] text-muted">
+          <span className="inline-flex items-center gap-1 text-down font-semibold">★ &lt;5 min</span>
+          <span>· 1m OTP timer · Send OTP on WhatsApp</span>
         </span>
       }
       className="mt-4"
@@ -89,19 +107,25 @@ export function PhoneOtpFeed() {
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="num w-full min-w-[740px]">
+          <table className="num w-full min-w-[820px]">
             <thead className="text-left text-xs text-muted">
               <tr className="border-b border-line">
                 <th className="px-4 py-2 font-medium">Mobile Number</th>
                 <th className="px-2 py-2 font-medium">Account Status</th>
                 <th className="px-2 py-2 font-medium">User / Client ID</th>
-                <th className="px-2 py-2 font-medium">Requested</th>
+                <th className="px-2 py-2 font-medium">Requested / 1m Timer</th>
                 <th className="px-4 py-2 text-right font-medium">Action</th>
               </tr>
             </thead>
             <tbody>
               {items.map((item) => {
                 const digits = item.phone.replace(/\D/g, "");
+                const reqAtMs = new Date(item.requestedAt).getTime();
+                const elapsedMs = Number.isFinite(reqAtMs) ? Math.max(0, nowMs - reqAtMs) : Number.POSITIVE_INFINITY;
+                const underOneMin = elapsedMs < ONE_MINUTE_MS;
+                const underFiveMin = elapsedMs < FIVE_MINUTES_MS;
+                const remSec = Math.ceil((ONE_MINUTE_MS - elapsedMs) / 1000);
+
                 const badge =
                   item.status === "NEW"
                     ? { text: "New User · Wants to Register", cls: "bg-buy-soft text-brand-2" }
@@ -113,7 +137,20 @@ export function PhoneOtpFeed() {
 
                 return (
                   <tr key={item.phone} className="border-b border-line last:border-b-0 hover:bg-hover">
-                    <td className="px-4 py-2.5 font-semibold text-text">{item.phone}</td>
+                    <td className="px-4 py-2.5 font-semibold text-text">
+                      <span className="inline-flex items-center gap-1.5">
+                        {underFiveMin && (
+                          <span
+                            className="text-sm leading-none text-down"
+                            title="Requested under 5 minutes ago"
+                            aria-label="Recent request under 5 minutes"
+                          >
+                            ★
+                          </span>
+                        )}
+                        <span>{item.phone}</span>
+                      </span>
+                    </td>
                     <td className="px-2 py-2.5">
                       <span className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badge.cls}`}>
                         {badge.text}
@@ -129,7 +166,27 @@ export function PhoneOtpFeed() {
                         <span className="text-muted">Unregistered</span>
                       )}
                     </td>
-                    <td className="px-2 py-2.5 text-xs text-muted">{fmtDateTime(item.requestedAt)}</td>
+                    <td className="px-2 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-muted">{fmtDateTime(item.requestedAt)}</span>
+                        {underOneMin ? (
+                          <span
+                            className={`num inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                              remSec <= 15
+                                ? "bg-sell-soft text-down"
+                                : "bg-buy-soft text-brand-2"
+                            }`}
+                          >
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
+                            {formatCountdown(remSec)}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-panel-2 px-2 py-0.5 text-[10px] font-medium text-faint">
+                            00:00
+                          </span>
+                        )}
+                      </div>
+                    </td>
                     <td className="px-4 py-2.5 text-right">
                       <span className="inline-flex items-center gap-2">
                         <a

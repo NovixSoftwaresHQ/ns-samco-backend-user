@@ -260,16 +260,6 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     res.json({ ok: true });
   });
 
-  /** Resets a user's virtual funds to the standard starting capital (same for everyone). */
-  r.post("/users/:id/reset-funds", async (req, res) => {
-    const id = z.uuid().parse(req.params.id);
-    const { reason } = z.object({ reason: reasonSchema }).strict().parse(req.body);
-    const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
-    if (!user) throw notFound("User");
-    const funds = await trading.resetFunds(id, { id: auth(req).userId, role: "ADMIN" }, reason, reqId(req));
-    res.json({ funds });
-  });
-
   const moneyAmountSchema = z
     .string()
     .trim()
@@ -559,7 +549,7 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     const body = settingsPatch.parse(req.body);
     if (body.startingCapital !== undefined) {
       const c = dec(body.startingCapital);
-      if (c.lt(10000) || c.gt(100000000)) throw new AppError(422, "VALIDATION_FAILED", "Starting capital must be between ₹10,000 and ₹10,00,00,000");
+      if (c.lt(0) || c.gt(100000000)) throw new AppError(422, "VALIDATION_FAILED", "Starting balance must be between ₹0 and ₹10,00,00,000");
     }
     const updated = await prisma().$transaction(async (tx) => {
       const current = await tx.platformSettings.findUniqueOrThrow({ where: { id: 1 } });

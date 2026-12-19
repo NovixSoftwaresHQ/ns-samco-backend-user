@@ -95,4 +95,4 @@ export const DEFAULT_WATCHLISTS: { slot: number; name: string; symbols: string[]
   { slot: 5, name: "Watchlist 5", symbols: [] },
 ];
 
-export const DEFAULT_STARTING_CAPITAL = "1000000.00";
+export const DEFAULT_STARTING_CAPITAL = "0.00";

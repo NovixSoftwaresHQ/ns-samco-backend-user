@@ -593,62 +593,6 @@ export class TradingService {
   }
 
   /**
-   * Resets virtual funds to the platform starting capital. Requires no open
-   * positions; pending orders are cancelled. Posted through the ledger.
-   */
-  async resetFunds(userId: string, actor: { id: string; role: "USER" | "ADMIN" }, reason: string | null, requestId?: string) {
-    const post: PostCommit = { orders: [], trades: [], notifications: [], userId };
-    await withTx(async (tx) => {
-      await lockUser(tx, userId);
-      const open = await tx.position.count({ where: { userId, netQuantity: { not: 0 } } });
-      if (open > 0) throw new AppError(409, "POSITIONS_OPEN", "Square off all open positions and holdings before resetting virtual funds");
-      const activeTimers = await tx.timedTrade.count({ where: { userId, status: "ACTIVE" } });
-      if (activeTimers > 0) throw new AppError(409, "POSITIONS_OPEN", "Wait for active timer trades to settle before resetting virtual funds");
-      const pending = await tx.order.findMany({ where: { userId, status: { in: PENDING } } });
-      for (const p of pending) {
-        const updated = await tx.order.update({
-          where: { id: p.id },
-          data: { status: "CANCELLED", blockedMargin: "0", statusMessage: "Cancelled by virtual funds reset", completedAt: new Date(), version: { increment: 1 } },
-        });
-        post.orders.push(orderDto(updated, this.engine.getInstrument(updated.instrumentId)));
-      }
-      const settings = await tx.platformSettings.findUniqueOrThrow({ where: { id: 1 } });
-      const account = await tx.account.findUniqueOrThrow({ where: { userId } });
-      const target = dec(settings.startingCapital);
-      const amount = target.minus(dec(account.cashBalance));
-      if (!amount.isZero()) {
-        await tx.fundTransaction.create({
-          data: {
-            userId,
-            kind: "RESET",
-            amount: amount.toFixed(2),
-            balanceAfter: target.toFixed(2),
-            note: actor.role === "ADMIN" ? `Virtual funds reset by administrator${reason ? `: ${reason}` : ""}` : "Virtual funds reset",
-          },
-        });
-      }
-      await tx.account.update({ where: { userId }, data: { cashBalance: target.toFixed(2), openingBalance: target.toFixed(2), version: { increment: 1 } } });
-      await audit(tx, {
-        actorUserId: actor.id,
-        action: "funds.reset",
-        entityType: "account",
-        entityId: userId,
-        before: { cashBalance: s(account.cashBalance, 2), openingBalance: s(account.openingBalance, 2) },
-        after: { cashBalance: target.toFixed(2) },
-        reason,
-        requestId,
-      });
-      post.notifications.push(
-        await createNotification(tx, { userId, kind: "FUNDS_RESET", title: "Virtual funds reset", body: `Your virtual balance is now ₹${target.toFixed(2)}.`, linkPath: "/funds" }),
-      );
-    });
-    this.publish(post);
-    events.user(userId, "funds.changed", {});
-    events.user(userId, "positions.changed", {});
-    return this.getFunds(userId);
-  }
-
-  /**
    * Silent admin coin adjustment (Win = add coins, Loss = deduct coins).
    * Writes a neutral ledger entry without revealing admin reason in user statement.
    */

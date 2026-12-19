@@ -85,14 +85,14 @@ export default function AdminSettingsPage() {
         </div>
       </Card>
 
-      <Card title="Starting virtual capital">
+      <Card title="Starting account balance">
         <form
           className="flex flex-wrap items-end gap-3 px-4 py-4"
           onSubmit={(e) => {
             e.preventDefault();
             setPending({
-              label: "Change starting capital",
-              description: `New accounts and any future reset will start with ${fmtMoney(capital)}. Existing balances are not changed.`,
+              label: "Change starting balance",
+              description: `New accounts will start with ${fmtMoney(capital)}. Existing balances are not changed.`,
               patch: { startingCapital: capital },
             });
           }}
@@ -104,7 +104,7 @@ export default function AdminSettingsPage() {
           <button className="rounded-md bg-buy px-4 py-2 font-semibold text-white disabled:opacity-60" disabled={!capital || Number(capital) === Number(s.startingCapital)}>
             Save
           </button>
-          <p className="w-full text-xs text-faint">Applies to new accounts and future resets.</p>
+          <p className="w-full text-xs text-faint">Applies to newly registered accounts.</p>
         </form>
       </Card>
 

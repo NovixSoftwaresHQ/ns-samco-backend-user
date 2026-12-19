@@ -28,7 +28,7 @@ interface Detail {
   audit: { id: string; action: string; actor: string; reason: string | null; createdAt: string }[];
 }
 
-type Action = "suspend" | "activate" | "revoke-sessions" | "reset-funds";
+type Action = "suspend" | "activate" | "revoke-sessions";
 type Tab = "positions" | "orders" | "trades" | "timed" | "ledger" | "sessions" | "audit";
 
 type CoinDialog = { outcome: "WIN" | "LOSS" };
@@ -41,12 +41,6 @@ const ACTIONS: Record<Action, { title: string; confirm: string; tone: "primary" 
   suspend: { title: "Suspend user", confirm: "Suspend", tone: "danger", description: "The user is signed out everywhere and cannot log in. Pending orders stay as they are until they expire or are cancelled." },
   activate: { title: "Reactivate user", confirm: "Reactivate", tone: "primary", description: "The user will be able to log in again." },
   "revoke-sessions": { title: "Sign out all devices", confirm: "Sign out", tone: "danger", description: "Ends every active session for this user." },
-  "reset-funds": {
-    title: "Reset virtual funds",
-    confirm: "Reset funds",
-    tone: "primary",
-    description: "Restores the platform starting capital and cancels pending orders. Only allowed when the user has no open positions.",
-  },
 };
 
 export default function AdminUserDetailPage() {
@@ -134,9 +128,6 @@ export default function AdminUserDetailPage() {
             <button className="rounded-md border border-line-strong px-3 py-1.5 font-medium hover:bg-hover" onClick={() => setAction("revoke-sessions")}>
               Sign out devices
             </button>
-            <button className="rounded-md border border-line-strong px-3 py-1.5 font-medium hover:bg-hover" onClick={() => setAction("reset-funds")}>
-              Reset virtual funds
-            </button>
           </div>
         }
       />
@@ -147,7 +138,7 @@ export default function AdminUserDetailPage() {
           ["Cash balance", fmtMoney(funds.cashBalance)],
           ["Available margin", fmtMoney(funds.availableMargin)],
           ["Used + blocked margin", fmtMoney(Number(funds.usedMargin) + Number(funds.blockedForOrders))],
-          ["Realised P&L since reset", <Pnl key="p" value={funds.realizedPnl} />],
+          ["Realised P&L", <Pnl key="p" value={funds.realizedPnl} />],
         ].map(([label, value]) => (
           <div key={label as string} className="rounded-lg border border-line bg-panel px-4 py-3">
             <p className="text-xs text-muted">{label}</p>

@@ -2,13 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useAccount } from "@/components/providers/AccountProvider";
-import { useLive } from "@/components/providers/LiveProvider";
-import { useToast } from "@/components/providers/ToastProvider";
 import { useSupportChat } from "@/components/terminal/SupportChatModal";
 import { Pnl } from "@/components/ui/Change";
-import { Dialog } from "@/components/ui/Dialog";
 import { Card, Empty, Spinner, SplitCanvasHeader } from "@/components/ui/Empty";
-import { api, errorMessage } from "@/lib/api";
+import { api } from "@/lib/api";
 import { fmtDateTime, fmtMoney } from "@/lib/format";
 import { useLivePositions } from "@/lib/pnl";
 import type { FundTxn } from "@/lib/types";
@@ -16,7 +13,7 @@ import type { FundTxn } from "@/lib/types";
 const KIND_LABEL: Record<FundTxn["kind"], string> = {
   OPENING_CREDIT: "Opening balance",
   REALIZED_PNL: "Realised P&L",
-  RESET: "Balance reset",
+  RESET: "Balance adjustment",
   ADJUSTMENT: "Account settlement",
 };
 
@@ -34,15 +31,10 @@ function Row({ label, value, strong, hint }: { label: string; value: React.React
 
 export default function FundsPage() {
   const account = useAccount();
-  const live = useLive();
-  const toast = useToast();
   const { openChat } = useSupportChat();
   const f = account.funds;
   const positions = useLivePositions(account.positions);
   const [ledger, setLedger] = useState<{ items: FundTxn[]; next: string | null } | null>(null);
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async (cursor?: string) => {
     const r = await api<{ items: FundTxn[]; nextCursor: string | null }>(`/funds/transactions?limit=25${cursor ? `&cursor=${cursor}` : ""}`);
@@ -52,24 +44,6 @@ export default function FundsPage() {
   useEffect(() => {
     void load();
   }, [load, f?.version]);
-
-  const openPositions = account.positions.filter((p) => p.netQuantity !== 0).length + account.holdings.length;
-  const pendingOrders = account.orders.filter((o) => o.status === "OPEN" || o.status === "TRIGGER_PENDING").length;
-
-  async function reset() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api("/funds/reset", { method: "POST", body: {} });
-      toast({ tone: "success", title: "Virtual funds reset", body: `Balance restored to ${fmtMoney(live.platform?.startingCapital ?? f?.startingCapital ?? 0)}` });
-      setConfirm(false);
-      await account.refresh();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
 
   const lowBalance = Boolean(f && Number(f.availableMargin) < 5000);
 
@@ -125,19 +99,12 @@ export default function FundsPage() {
                 <Row label="Blocked for pending orders" value={fmtMoney(f.blockedForOrders)} />
                 <Row label="Available cash" value={fmtMoney(f.cashBalance)} />
                 <Row label="Opening balance" value={fmtMoney(f.openingBalance)} />
-                <Row label="Realised P&L (since last reset)" value={<Pnl value={f.realizedPnl} />} />
+                <Row label="Realised P&L" value={<Pnl value={f.realizedPnl} />} />
                 <Row label="Unrealised P&L (live)" value={<Pnl value={positions.unrealized} />} />
               </div>
             )}
           </Card>
-          <Card
-            title="Deposits &amp; withdrawals"
-            actions={
-              <button type="button" className="text-xs font-medium text-muted hover:text-text hover:underline" onClick={() => setConfirm(true)}>
-                Reset funds
-              </button>
-            }
-          >
+          <Card title="Deposits &amp; withdrawals">
             <div className="space-y-4 px-5 py-4 text-[13px] leading-relaxed text-muted">
               <p>
                 Need to add or withdraw funds? Click <strong className="text-text">Deposit</strong> or <strong className="text-text">Withdraw</strong> to connect directly with support in real time.
@@ -177,7 +144,7 @@ export default function FundsPage() {
                   <li key={t.id} className="flex items-start justify-between gap-3 px-4 py-3">
                     <div className="min-w-0">
                       <p className="text-[13px] font-semibold text-text">{KIND_LABEL[t.kind]}</p>
-                      <p className="truncate text-xs text-muted">{t.note}</p>
+                      <p className="truncate text-xs text-muted">{t.note.replace(/opening virtual funds/i, "Opening balance").replace(/virtual /gi, "")}</p>
                       <p className="num mt-0.5 text-[11px] text-faint">{fmtDateTime(t.createdAt)}</p>
                     </div>
                     <div className="num shrink-0 text-right">
@@ -203,7 +170,7 @@ export default function FundsPage() {
                       <tr key={t.id} className="border-b border-line transition last:border-b-0 hover:bg-hover">
                         <td className="px-5 py-3 text-muted">{fmtDateTime(t.createdAt)}</td>
                         <td className="px-2 py-3 font-medium">{KIND_LABEL[t.kind]}</td>
-                        <td className="px-2 py-3 text-muted">{t.note}</td>
+                        <td className="px-2 py-3 text-muted">{t.note.replace(/opening virtual funds/i, "Opening balance").replace(/virtual /gi, "")}</td>
                         <td className="px-2 py-3 text-right">
                           <Pnl value={t.amount} />
                         </td>
@@ -224,50 +191,6 @@ export default function FundsPage() {
           )}
         </Card>
       </div>
-
-      {confirm && (
-        <Dialog
-          title="Reset virtual funds?"
-          tone="buy"
-          onClose={() => setConfirm(false)}
-          footer={
-            <>
-              <button className="rounded-full bg-pill-idle px-4 py-2 text-[13px] font-semibold text-pill-idle-text transition hover:text-text" onClick={() => setConfirm(false)}>
-                Cancel
-              </button>
-              <button className="rounded-full bg-cta-buy px-5 py-2 text-[13px] font-semibold text-white transition hover:brightness-110 disabled:opacity-60" disabled={busy || openPositions > 0} onClick={() => void reset()}>
-                {busy ? "Resetting…" : "Reset funds"}
-              </button>
-            </>
-          }
-        >
-          <ul className="num space-y-2">
-            <li className="flex justify-between">
-              <span className="text-muted">Current cash</span>
-              <span>{fmtMoney(f?.cashBalance)}</span>
-            </li>
-            <li className="flex justify-between">
-              <span className="text-muted">New balance</span>
-              <span className="font-semibold">{fmtMoney(live.platform?.startingCapital ?? f?.startingCapital)}</span>
-            </li>
-            <li className="flex justify-between">
-              <span className="text-muted">Pending orders to cancel</span>
-              <span>{pendingOrders}</span>
-            </li>
-          </ul>
-          {openPositions > 0 && (
-            <p className="mt-3 rounded-xl bg-sell-soft px-3 py-2 text-xs font-medium text-sell">
-              You have {openPositions} open position{openPositions > 1 ? "s" : ""}/holding{openPositions > 1 ? "s" : ""}. Square them off first.
-            </p>
-          )}
-          <p className="mt-3 text-xs text-faint">Your trade history and statement are kept; a reset entry is added to the statement.</p>
-          {error && (
-            <p role="alert" className="mt-3 rounded-md bg-sell-soft px-3 py-2 text-down">
-              {error}
-            </p>
-          )}
-        </Dialog>
-      )}
     </div>
   );
 }

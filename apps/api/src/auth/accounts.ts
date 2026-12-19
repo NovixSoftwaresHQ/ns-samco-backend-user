@@ -97,9 +97,11 @@ export async function createTradingUser(
         },
       });
       await tx.account.create({ data: { userId: user.id, cashBalance: capital, openingBalance: capital } });
-      await tx.fundTransaction.create({
-        data: { userId: user.id, kind: "OPENING_CREDIT", amount: capital, balanceAfter: capital, note: "Opening virtual funds" },
-      });
+      if (dec(capital).gt(0)) {
+        await tx.fundTransaction.create({
+          data: { userId: user.id, kind: "OPENING_CREDIT", amount: capital, balanceAfter: capital, note: "Opening balance" },
+        });
+      }
       const instruments = await tx.instrument.findMany({ select: { id: true, symbol: true } });
       const bySymbol = new Map(instruments.map((i) => [i.symbol, i.id]));
       for (const wl of DEFAULT_WATCHLISTS) {
