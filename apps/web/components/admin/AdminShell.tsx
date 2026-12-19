@@ -96,7 +96,9 @@ function AdminNotificationsMenu() {
         )}
       </button>
       {open && (
-        <div className="absolute right-0 z-[70] mt-2 w-[min(370px,calc(100vw-1.5rem))] overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel shadow-[var(--shadow)]">
+        <>
+          <div className="fixed inset-0 z-[60] bg-black/20 sm:hidden" onClick={() => setOpen(false)} aria-hidden />
+          <div className="fixed inset-x-3 top-15 z-[70] overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel shadow-[var(--shadow)] sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-[370px]">
           <div className="flex items-center justify-between border-b border-line px-4 py-3">
             <span className="text-[14px] font-semibold">Notifications</span>
             {unread > 0 && (
@@ -122,7 +124,8 @@ function AdminNotificationsMenu() {
               </li>
             ))}
           </ul>
-        </div>
+          </div>
+        </>
       )}
     </div>
   );

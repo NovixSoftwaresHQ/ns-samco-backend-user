@@ -212,37 +212,40 @@ function NotificationsMenu() {
         )}
       </button>
       {open && (
-        <div className="absolute right-0 z-[70] mt-2 w-[min(360px,calc(100vw-1.5rem))] overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel text-text shadow-[var(--shadow)]">
-          <div className="flex items-center justify-between border-b border-line px-4 py-3">
-            <span className="text-[14px] font-semibold">Notifications</span>
-            {account.unread > 0 && (
-              <button className="text-xs font-medium text-brand-2 hover:underline" onClick={() => void markRead()}>
-                Mark all read
-              </button>
-            )}
-          </div>
-          <ul className="scroll-thin max-h-96 overflow-y-auto">
-            {account.notifications.length === 0 && <li className="px-4 py-8 text-center text-muted">You’re all caught up.</li>}
-            {account.notifications.map((n) => (
-              <li key={n.id}>
-                <button
-                  className={`block w-full border-b border-line px-4 py-2.5 text-left transition hover:bg-hover ${n.readAt ? "" : "bg-buy-soft/50"}`}
-                  onClick={() => {
-                    setOpen(false);
-                    if (n.kind === "SUPPORT_REPLY" || n.linkPath === "/chat") openChat("general");
-                    else if (n.linkPath) router.push(n.linkPath);
-                  }}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-text">{n.title}</span>
-                    <span className="num shrink-0 text-[11px] text-faint">{fmtDateTime(n.createdAt)}</span>
-                  </div>
-                  <p className="mt-0.5 text-xs text-muted">{n.body}</p>
+        <>
+          <div className="fixed inset-0 z-[60] bg-black/20 sm:hidden" onClick={() => setOpen(false)} aria-hidden />
+          <div className="fixed inset-x-3 top-14 z-[70] overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel text-text shadow-[var(--shadow)] sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:w-[360px]">
+            <div className="flex items-center justify-between border-b border-line px-4 py-3">
+              <span className="text-[14px] font-semibold">Notifications</span>
+              {account.unread > 0 && (
+                <button className="text-xs font-medium text-brand-2 hover:underline" onClick={() => void markRead()}>
+                  Mark all read
                 </button>
-              </li>
-            ))}
-          </ul>
-        </div>
+              )}
+            </div>
+            <ul className="scroll-thin max-h-[70dvh] overflow-y-auto sm:max-h-96">
+              {account.notifications.length === 0 && <li className="px-4 py-8 text-center text-muted">You’re all caught up.</li>}
+              {account.notifications.map((n) => (
+                <li key={n.id}>
+                  <button
+                    className={`block w-full border-b border-line px-4 py-2.5 text-left transition hover:bg-hover ${n.readAt ? "" : "bg-buy-soft/50"}`}
+                    onClick={() => {
+                      setOpen(false);
+                      if (n.kind === "SUPPORT_REPLY" || n.linkPath === "/chat") openChat("general");
+                      else if (n.linkPath) router.push(n.linkPath);
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-text">{n.title.replace(/virtual\s*/gi, "")}</span>
+                      <span className="num shrink-0 text-[11px] text-faint">{fmtDateTime(n.createdAt)}</span>
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted">{n.body.replace(/virtual\s*/gi, "")}</p>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </>
       )}
     </div>
   );
@@ -274,19 +277,22 @@ function UserMenu() {
         </span>
       </button>
       {open && (
-        <div role="menu" className="absolute right-0 z-[70] mt-2 w-60 overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel py-1 text-text shadow-[var(--shadow)]">
-          <div className="border-b border-line px-4 py-3">
-            <p className="font-semibold text-text">{user.displayName}</p>
-            <p className="truncate text-xs text-muted">{user.email}</p>
-            <p className="num mt-1 text-[11px] text-faint">Client ID {user.clientCode} ·  Account</p>
+        <>
+          <div className="fixed inset-0 z-[60] bg-black/20 sm:hidden" onClick={() => setOpen(false)} aria-hidden />
+          <div role="menu" className="fixed top-14 right-3 z-[70] w-64 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-[var(--radius-card)] border border-line bg-panel py-1 text-text shadow-[var(--shadow)] sm:absolute sm:top-auto sm:right-0 sm:mt-2 sm:w-60">
+            <div className="border-b border-line px-4 py-3">
+              <p className="font-semibold text-text">{user.displayName}</p>
+              <p className="truncate text-xs text-muted">{user.email}</p>
+              <p className="num mt-1 text-[11px] text-faint">Client ID {user.clientCode} · Account</p>
+            </div>
+            <Link role="menuitem" href="/profile" className="flex items-center gap-2 px-4 py-2.5 text-[13px] hover:bg-hover" onClick={() => setOpen(false)}>
+              <IconUser /> Profile & settings
+            </Link>
+            <button role="menuitem" className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-[13px] text-down hover:bg-hover" onClick={() => void logout()}>
+              <IconLogout /> Log out
+            </button>
           </div>
-          <Link role="menuitem" href="/profile" className="flex items-center gap-2 px-4 py-2.5 text-[13px] hover:bg-hover" onClick={() => setOpen(false)}>
-            <IconUser /> Profile & settings
-          </Link>
-          <button role="menuitem" className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-[13px] text-down hover:bg-hover" onClick={() => void logout()}>
-            <IconLogout /> Log out
-          </button>
-        </div>
+        </>
       )}
     </div>
   );

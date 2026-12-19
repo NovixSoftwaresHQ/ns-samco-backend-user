@@ -202,9 +202,11 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
 
         {/* Stake Coins Selector */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between text-[11px]">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
             <span className="font-medium text-muted">Stake (Coins)</span>
-            <span className="num font-semibold text-up">Est. Profit +₹{fmt(potentialProfit, 2)}</span>
+            <span className="num font-semibold text-up">
+              Est. Profit +₹{fmt(potentialProfit, 2)} (Return ₹{fmt((Number.isFinite(stakeNum) && stakeNum > 0 ? stakeNum : 0) + potentialProfit, 2)})
+            </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {STAKES.map((preset) => (
