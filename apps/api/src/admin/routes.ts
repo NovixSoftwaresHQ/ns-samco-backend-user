@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { bankAccountDto } from "../bank/routes.ts";
 import { z } from "zod";
 import { auth, requireAdmin } from "../auth/middleware.ts";
 import { invalidateUserSessionCache, revokeAllSessions } from "../auth/sessions.ts";
@@ -173,7 +174,7 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     const id = z.uuid().parse(req.params.id);
     const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
     if (!user) throw notFound("User");
-    const [funds, positions, holdings, orders, trades, timedTrades, ledger, sessions, auditTrail] = await Promise.all([
+    const [funds, positions, holdings, orders, trades, timedTrades, ledger, sessions, auditTrail, bankAccount] = await Promise.all([
       trading.getFunds(id),
       trading.listPositions(id),
       trading.listHoldings(id),
@@ -183,9 +184,11 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
       trading.listFundTransactions(id, 30),
       prisma().authSession.findMany({ where: { userId: id, revokedAt: null, expiresAt: { gt: new Date() } }, orderBy: { lastSeenAt: "desc" }, take: 10 }),
       prisma().auditEvent.findMany({ where: { entityId: id }, orderBy: { createdAt: "desc" }, take: 30, include: { actor: { select: { displayName: true } } } }),
+      prisma().bankAccount.findUnique({ where: { userId: id } }),
     ]);
     res.json({
       user: userDto(user),
+      bankAccount: bankAccount ? bankAccountDto(bankAccount) : null,
       funds,
       positions,
       holdings,
@@ -792,6 +795,134 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     events.user(userId, "chat.message", { thread: dto });
     events.adminChat({ thread: dto });
     res.json({ thread: dto });
+  });
+
+  r.get("/bank-accounts", async (req, res) => {
+    const status = z.enum(["PENDING", "VERIFIED", "REJECTED"]).optional().parse(req.query.status || undefined);
+    const rows = await prisma().bankAccount.findMany({
+      where: status ? { status } : undefined,
+      orderBy: [{ updatedAt: "desc" }],
+      take: 60,
+      include: {
+        user: { select: { id: true, displayName: true, clientCode: true, phone: true, email: true, status: true } },
+      },
+    });
+    res.json({
+      items: rows.map((b) => ({
+        ...bankAccountDto(b),
+        user: b.user,
+      })),
+    });
+  });
+
+  r.post("/bank-accounts/:userId/approve", async (req, res) => {
+    const userId = z.uuid().parse(req.params.userId);
+    const adminId = auth(req).userId;
+    const body = z
+      .object({ note: z.string().trim().max(200).optional() })
+      .strict()
+      .parse(req.body ?? {});
+
+    const result = await prisma().$transaction(async (tx) => {
+      const existing = await tx.bankAccount.findUnique({ where: { userId } });
+      if (!existing) throw notFound("Bank account");
+      const user = await tx.user.findFirst({
+        where: { id: userId, role: "USER" },
+        select: { id: true, displayName: true, clientCode: true, phone: true },
+      });
+      if (!user) throw notFound("User");
+
+      const updated = await tx.bankAccount.update({
+        where: { userId },
+        data: {
+          status: "VERIFIED",
+          reviewNote: body.note ?? null,
+          reviewedAt: new Date(),
+        },
+      });
+      const dto = bankAccountDto(updated);
+
+      await audit(tx, {
+        actorUserId: adminId,
+        action: "bank_account.approved",
+        entityType: "user",
+        entityId: userId,
+        before: bankAccountDto(existing),
+        after: dto,
+        reason: body.note ?? "Bank details verified by admin",
+        requestId: reqId(req),
+      });
+
+      const userNotification = await createNotification(tx, {
+        userId,
+        kind: "BANK_VERIFIED",
+        title: "Bank account verified",
+        body: `${updated.bankName} (${updated.ifscCode}) is verified and ready for withdrawals.`,
+        linkPath: "/funds",
+      });
+
+      return { dto, user, userNotification };
+    });
+
+    events.user(userId, "bank.updated", result.dto);
+    events.user(userId, "notification.created", result.userNotification);
+    events.adminBank({ bankAccount: result.dto, user: result.user });
+    res.json({ bankAccount: result.dto });
+  });
+
+  r.post("/bank-accounts/:userId/reject", async (req, res) => {
+    const userId = z.uuid().parse(req.params.userId);
+    const adminId = auth(req).userId;
+    const { reason } = z
+      .object({ reason: z.string().trim().min(2, "Provide a reason").max(200) })
+      .strict()
+      .parse(req.body);
+
+    const result = await prisma().$transaction(async (tx) => {
+      const existing = await tx.bankAccount.findUnique({ where: { userId } });
+      if (!existing) throw notFound("Bank account");
+      const user = await tx.user.findFirst({
+        where: { id: userId, role: "USER" },
+        select: { id: true, displayName: true, clientCode: true, phone: true },
+      });
+      if (!user) throw notFound("User");
+
+      const updated = await tx.bankAccount.update({
+        where: { userId },
+        data: {
+          status: "REJECTED",
+          reviewNote: reason,
+          reviewedAt: new Date(),
+        },
+      });
+      const dto = bankAccountDto(updated);
+
+      await audit(tx, {
+        actorUserId: adminId,
+        action: "bank_account.rejected",
+        entityType: "user",
+        entityId: userId,
+        before: bankAccountDto(existing),
+        after: dto,
+        reason,
+        requestId: reqId(req),
+      });
+
+      const userNotification = await createNotification(tx, {
+        userId,
+        kind: "BANK_REJECTED",
+        title: "Bank verification rejected",
+        body: reason,
+        linkPath: "/funds",
+      });
+
+      return { dto, user, userNotification };
+    });
+
+    events.user(userId, "bank.updated", result.dto);
+    events.user(userId, "notification.created", result.userNotification);
+    events.adminBank({ bankAccount: result.dto, user: result.user });
+    res.json({ bankAccount: result.dto });
   });
 
   r.get("/health", async (_req, res) => {

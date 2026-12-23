@@ -69,6 +69,9 @@ export function attachRealtime(server: HttpServer, engine: MarketEngine): Server
   events.on("admin-otp", (data: unknown) => {
     io.to("admins").emit("admin.otp", data);
   });
+  events.on("admin-bank", (data: unknown) => {
+    io.to("admins").emit("admin.bank", data);
+  });
   events.on("market-status", (data: unknown) => {
     io.to("market").emit("market.status", data);
   });

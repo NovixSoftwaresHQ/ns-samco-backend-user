@@ -3,6 +3,7 @@ import express, { type Express } from "express";
 import helmet from "helmet";
 import { config } from "./config.ts";
 import { bootstrapRouter } from "./bootstrap.ts";
+import { bankRouter } from "./bank/routes.ts";
 import { adminRouter } from "./admin/routes.ts";
 import { alertsRouter } from "./alerts/routes.ts";
 import type { AlertService } from "./alerts/service.ts";
@@ -63,6 +64,7 @@ export function createApp(deps: AppDeps): Express {
   // them, so order matters: any-role routes first, then USER-only routes.
   api.use(notificationsRouter());
   api.use(bootstrapRouter(deps));
+  api.use(bankRouter(deps.trading));
   api.use(optionsRouter(deps.engine));
   api.use(tradingRouter(deps.trading));
   api.use(timedRouter(deps.timed));

@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { fetchTerminalBootstrap } from "@/lib/bootstrap";
-import type { Funds, Holding, Notification, Order, Position, SupportThread, TimedTrade, Watchlist } from "@/lib/types";
+import type { BankAccount, Funds, Holding, Notification, Order, Position, SupportThread, TimedTrade, Watchlist } from "@/lib/types";
 import { useLive } from "./LiveProvider";
 import { useToast } from "./ToastProvider";
 import { wasJustSubmitted } from "@/lib/order-toasts";
@@ -17,10 +17,12 @@ interface AccountValue {
   watchlists: Watchlist[];
   unread: number;
   unreadChat: number;
+  bankAccount: BankAccount | null;
   notifications: Notification[];
   loaded: boolean;
-  refresh: (what?: ("funds" | "positions" | "holdings" | "orders" | "timed" | "watchlists" | "notifications" | "chat")[]) => Promise<void>;
+  refresh: (what?: ("funds" | "positions" | "holdings" | "orders" | "timed" | "watchlists" | "notifications" | "chat" | "bank")[]) => Promise<void>;
   setWatchlists: (w: Watchlist[]) => void;
+  setBankAccount: (b: BankAccount | null) => void;
   clearUnreadChat: () => void;
 }
 
@@ -54,12 +56,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
   const [unreadChat, setUnreadChat] = useState(0);
+  const [bankAccount, setBankAccount] = useState<BankAccount | null>(null);
   const [loaded, setLoaded] = useState(false);
   const pending = useRef(new Set<string>());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refresh = useCallback<AccountValue["refresh"]>(async (what) => {
-    const all = what ?? ["funds", "positions", "holdings", "orders", "timed", "watchlists", "notifications", "chat"];
+    const all = what ?? ["funds", "positions", "holdings", "orders", "timed", "watchlists", "notifications", "chat", "bank"];
     await Promise.all(
       all.map(async (k) => {
         try {
@@ -79,6 +82,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
           } else if (k === "chat") {
             const r = await api<{ thread: SupportThread | null }>("/support/thread");
             setUnreadChat(r.thread?.unreadByUser ?? 0);
+          } else if (k === "bank") {
+            const r = await api<{ bankAccount: BankAccount | null }>("/bank-account");
+            setBankAccount(r.bankAccount);
           }
         } catch {
           /* keep the last good state; the connection banner explains outages */
@@ -114,6 +120,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         setNotifications(a.notifications);
         setUnread(a.unread);
         setUnreadChat(a.unreadChat);
+        setBankAccount(a.bankAccount);
       })
       .catch(() => void refresh())
       .finally(() => setLoaded(true));
@@ -189,6 +196,22 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       live.on("chat.message", (payload: { thread?: SupportThread }) => {
         if (payload?.thread) setUnreadChat(payload.thread.unreadByUser);
       }),
+      live.on("bank.updated", (b: BankAccount) => {
+        setBankAccount(b);
+        if (b.status === "VERIFIED") {
+          toast({
+            tone: "success",
+            title: "Bank account verified",
+            body: `${b.bankName} (${b.ifscCode}) is verified and can now be used for withdrawals.`,
+          });
+        } else if (b.status === "REJECTED") {
+          toast({
+            tone: "error",
+            title: "Bank verification rejected",
+            body: b.reviewNote ?? "Please check your bank details and submit again.",
+          });
+        }
+      }),
     ];
     return () => offs.forEach((off) => off());
   }, [live, schedule, toast]);
@@ -196,8 +219,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const clearUnreadChat = useCallback(() => setUnreadChat(0), []);
 
   const value = useMemo<AccountValue>(
-    () => ({ funds, positions, holdings, orders, timedTrades, watchlists, unread, unreadChat, notifications, loaded, refresh, setWatchlists, clearUnreadChat }),
-    [funds, positions, holdings, orders, timedTrades, watchlists, unread, unreadChat, notifications, loaded, refresh, clearUnreadChat],
+    () => ({ funds, positions, holdings, orders, timedTrades, watchlists, unread, unreadChat, bankAccount, notifications, loaded, refresh, setWatchlists, setBankAccount, clearUnreadChat }),
+    [funds, positions, holdings, orders, timedTrades, watchlists, unread, unreadChat, bankAccount, notifications, loaded, refresh, clearUnreadChat],
   );
   return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }

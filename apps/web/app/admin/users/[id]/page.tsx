@@ -13,10 +13,11 @@ import { Card, Empty, Spinner, Tabs } from "@/components/ui/Empty";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { api, errorMessage } from "@/lib/api";
 import { fmt, fmtDateTime, fmtMoney, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
-import type { Funds, FundTxn, Holding, Order, Position, TimedTrade, Trade, TradeOutcomeMode, User } from "@/lib/types";
+import type { BankAccount, Funds, FundTxn, Holding, Order, Position, TimedTrade, Trade, TradeOutcomeMode, User } from "@/lib/types";
 
 interface Detail {
   user: User;
+  bankAccount: BankAccount | null;
   funds: Funds;
   positions: Position[];
   holdings: Holding[];
@@ -36,6 +37,7 @@ type SettleDialog = { position: Position; outcome: "WIN" | "LOSS" };
 type OutcomeDialog = { mode: TradeOutcomeMode; amount: string };
 type FillOrderDialog = { order: Order };
 type TimedControlDialog = { timedTrade: TimedTrade; action: "outcome" | "settle"; outcome: "WIN" | "LOSS" | "NORMAL" };
+type BankRejectDialog = boolean;
 
 const ACTIONS: Record<Action, { title: string; confirm: string; tone: "primary" | "danger"; description: string }> = {
   suspend: { title: "Suspend user", confirm: "Suspend", tone: "danger", description: "The user is signed out everywhere and cannot log in. Pending orders stay as they are until they expire or are cancelled." },
@@ -68,6 +70,8 @@ export default function AdminUserDetailPage() {
 
   const [fillOrderDialog, setFillOrderDialog] = useState<FillOrderDialog | null>(null);
   const [fillPrice, setFillPrice] = useState("");
+  const [bankRejectDialog, setBankRejectDialog] = useState<BankRejectDialog>(false);
+  const [bankBusy, setBankBusy] = useState(false);
 
   const load = useCallback(
     () =>
@@ -148,6 +152,92 @@ export default function AdminUserDetailPage() {
       </div>
 
       <LiveTimedTradesCard userId={user.id} />
+
+      {/* Bank Account Verification (Withdrawals) */}
+      <Card
+        className="mt-4"
+        title="Bank Account Verification (Withdrawals)"
+        actions={
+          data.bankAccount ? (
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                data.bankAccount.status === "VERIFIED"
+                  ? "bg-buy-soft text-buy"
+                  : data.bankAccount.status === "REJECTED"
+                    ? "bg-sell-soft text-sell"
+                    : "bg-sky-soft text-brand-2"
+              }`}
+            >
+              {data.bankAccount.status}
+            </span>
+          ) : (
+            <span className="rounded-full bg-panel-2 px-2.5 py-0.5 text-xs font-semibold text-muted">Not submitted</span>
+          )
+        }
+      >
+        {!data.bankAccount ? (
+          <p className="px-4 py-4 text-xs text-muted">This user has not submitted bank details for withdrawals yet.</p>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-4">
+            <div className="grid grid-cols-2 gap-x-8 gap-y-2 text-[13px] sm:grid-cols-4">
+              <div>
+                <p className="text-[11px] text-muted">Account holder</p>
+                <p className="font-semibold text-text">{data.bankAccount.accountHolderName}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted">Bank name</p>
+                <p className="font-semibold text-text">{data.bankAccount.bankName}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted">Account number</p>
+                <p className="num font-semibold text-text">{data.bankAccount.accountNumber}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-muted">IFSC code</p>
+                <p className="num font-semibold text-text">{data.bankAccount.ifscCode}</p>
+              </div>
+              {data.bankAccount.reviewNote && (
+                <div className="col-span-2 sm:col-span-4">
+                  <p className="text-[11px] text-muted">Review note: <span className="text-text">{data.bankAccount.reviewNote}</span></p>
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {data.bankAccount.status !== "VERIFIED" && (
+                <button
+                  type="button"
+                  disabled={bankBusy}
+                  onClick={async () => {
+                    setBankBusy(true);
+                    try {
+                      await api(`/admin/bank-accounts/${user.id}/approve`, { method: "POST", body: {} });
+                      toast({ tone: "success", title: "Bank account approved", body: `${user.displayName} can now request withdrawals.` });
+                      await load();
+                    } catch (err) {
+                      toast({ tone: "error", title: "Could not approve bank account", body: errorMessage(err) });
+                    } finally {
+                      setBankBusy(false);
+                    }
+                  }}
+                  className="rounded-md bg-up px-3.5 py-1.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50"
+                >
+                  {bankBusy ? "Approving…" : "Approve Bank Account"}
+                </button>
+              )}
+              {data.bankAccount.status !== "REJECTED" && (
+                <button
+                  type="button"
+                  disabled={bankBusy}
+                  onClick={() => setBankRejectDialog(true)}
+                  className="rounded-md border border-sell/40 px-3 py-1.5 text-xs font-medium text-sell hover:bg-sell-soft disabled:opacity-50"
+                >
+                  Reject
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </Card>
 
       {/* Backend Trade Outcome Control */}
       <Card
@@ -648,6 +738,24 @@ export default function AdminUserDetailPage() {
             />
           </label>
         </ReasonDialog>
+      )}
+
+      {bankRejectDialog && data.bankAccount && (
+        <ReasonDialog
+          title={`Reject bank account for ${user.displayName}`}
+          description={`${data.bankAccount.bankName} · ${data.bankAccount.accountNumber} (${data.bankAccount.ifscCode})`}
+          confirmLabel="Reject Bank Account"
+          tone="danger"
+          onClose={() => setBankRejectDialog(false)}
+          onConfirm={async (reason) => {
+            await api(`/admin/bank-accounts/${user.id}/reject`, {
+              method: "POST",
+              body: { reason },
+            });
+            toast({ tone: "info", title: "Bank account rejected" });
+            await load();
+          }}
+        />
       )}
 
       {timedDialog && (

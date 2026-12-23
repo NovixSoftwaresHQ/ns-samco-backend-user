@@ -308,3 +308,30 @@ export interface OptionStrategyItem {
   openedAt: string;
   closedAt: string | null;
 }
+
+export type BankVerificationStatus = "PENDING" | "VERIFIED" | "REJECTED";
+
+export interface BankAccount {
+  id: string;
+  userId: string;
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+  status: BankVerificationStatus;
+  reviewNote: string | null;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminBankAccount extends BankAccount {
+  user: {
+    id: string;
+    displayName: string;
+    clientCode: string;
+    phone: string | null;
+    email: string | null;
+    status: "ACTIVE" | "PENDING" | "SUSPENDED";
+  };
+}

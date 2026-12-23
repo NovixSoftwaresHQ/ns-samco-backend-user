@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/AdminShell";
+import { BankVerificationsCard } from "@/components/admin/BankVerificationsCard";
 import { LiveTimedTradesCard } from "@/components/admin/LiveTimedTradesCard";
 import { PhoneOtpFeed } from "@/components/admin/PhoneOtpFeed";
 import { useLive } from "@/components/providers/LiveProvider";
@@ -65,6 +66,7 @@ export default function AdminOverviewPage() {
       </div>
 
       <LiveTimedTradesCard />
+      <BankVerificationsCard />
       <PhoneOtpFeed />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[1fr_1.4fr]">

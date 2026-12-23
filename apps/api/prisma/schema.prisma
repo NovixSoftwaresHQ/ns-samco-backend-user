@@ -125,6 +125,12 @@ enum OptionStrategyStatus {
   CLOSED
 }
 
+enum BankVerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
 model User {
   id           String     @id @default(uuid()) @db.Uuid
   /// stored lower-case; uniqueness enforced on the normalized value
@@ -160,6 +166,7 @@ model User {
   timedTrades      TimedTrade[]
   gttOrders        GttOrder[]
   optionStrategies OptionStrategy[]
+  bankAccount      BankAccount?
 
   @@map("users")
 }
@@ -588,4 +595,23 @@ model OptionStrategy {
   @@index([userId, openedAt(sort: Desc)])
   @@index([status])
   @@map("option_strategies")
+}
+
+model BankAccount {
+  id                String                 @id @default(uuid()) @db.Uuid
+  userId            String                 @unique @map("user_id") @db.Uuid
+  accountHolderName String                 @map("account_holder_name")
+  bankName          String                 @map("bank_name")
+  accountNumber     String                 @map("account_number")
+  ifscCode          String                 @map("ifsc_code")
+  status            BankVerificationStatus @default(PENDING)
+  reviewNote        String?                @map("review_note")
+  reviewedAt        DateTime?              @map("reviewed_at") @db.Timestamptz(3)
+  createdAt         DateTime               @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime               @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([status, updatedAt(sort: Desc)])
+  @@map("bank_accounts")
 }

@@ -19,7 +19,11 @@ export interface NotificationInput {
     | "ACCOUNT_ACTIVATED"
     | "GTT_TRIGGERED"
     | "PNL_GUARD_SQUAREOFF"
-    | "STRATEGY_EXECUTED";
+    | "STRATEGY_EXECUTED"
+    | "BANK_VERIFICATION"
+    | "BANK_VERIFIED"
+    | "BANK_REJECTED"
+    | "WITHDRAW_REQUEST";
   title: string;
   body: string;
   linkPath?: string;

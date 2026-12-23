@@ -3,6 +3,7 @@ import { auth, requireUser } from "./auth/middleware.ts";
 import { prisma } from "./db.ts";
 import { s } from "./lib/decimal.ts";
 import { instrumentDto, type MarketEngine } from "./market/engine.ts";
+import { bankAccountDto } from "./bank/routes.ts";
 import { notificationDto } from "./notifications/service.ts";
 import type { TradingService } from "./trading/service.ts";
 import type { TimedTradeService } from "./trading/timed.ts";
@@ -33,6 +34,7 @@ export function bootstrapRouter(deps: {
       notifications,
       unreadNotifications,
       supportThread,
+      bankAccount,
     ] = await Promise.all([
       db.platformSettings.findUnique({ where: { id: 1 } }),
       trading.getFunds(userId),
@@ -48,6 +50,7 @@ export function bootstrapRouter(deps: {
       db.notification.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 30 }),
       db.notification.count({ where: { userId, readAt: null } }),
       db.supportThread.findUnique({ where: { userId }, select: { unreadByUser: true } }),
+      db.bankAccount.findUnique({ where: { userId } }),
     ]);
 
     const instruments = [...engine.instruments.values()]
@@ -87,6 +90,7 @@ export function bootstrapRouter(deps: {
         notifications: notifications.map(notificationDto),
         unread: unreadNotifications,
         unreadChat: supportThread?.unreadByUser ?? 0,
+        bankAccount: bankAccount ? bankAccountDto(bankAccount) : null,
       },
     });
   });

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/AdminShell";
+import { BankVerificationsCard } from "@/components/admin/BankVerificationsCard";
 import { PhoneOtpFeed } from "@/components/admin/PhoneOtpFeed";
 import { Pnl } from "@/components/ui/Change";
 import { Card, Empty, Spinner } from "@/components/ui/Empty";
@@ -43,6 +44,7 @@ export default function AdminUsersPage() {
   return (
     <div className="mx-auto max-w-[1200px] p-4 lg:p-6">
       <PageHeader title="Users" subtitle="Search by name, mobile, e-mail or client ID." />
+      <BankVerificationsCard />
       <PhoneOtpFeed />
       <div className="mt-4 mb-3 flex flex-wrap gap-2">
         <input
