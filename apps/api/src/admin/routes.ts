@@ -691,10 +691,11 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
       include: { _count: { select: { orders: true, trades: true } } },
     });
     if (!user) throw notFound("User");
-    const [thread, funds, openPositions] = await Promise.all([
+    const [thread, funds, openPositions, bankAccount] = await Promise.all([
       prisma().supportThread.findUnique({ where: { userId } }),
       trading.getFunds(userId),
       prisma().position.count({ where: { userId, netQuantity: { not: 0 } } }),
+      prisma().bankAccount.findUnique({ where: { userId } }),
     ]);
     const messages = thread
       ? await prisma().supportMessage.findMany({
@@ -714,6 +715,7 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
         openPositions,
       },
       funds,
+      bankAccount: bankAccount ? bankAccountDto(bankAccount) : null,
     });
   });
 

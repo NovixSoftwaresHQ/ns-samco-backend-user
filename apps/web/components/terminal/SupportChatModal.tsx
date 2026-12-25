@@ -231,7 +231,7 @@ function SupportChatDialog({
     try {
       await api("/withdraw-request", { method: "POST", body: { amount: num } });
       setWithdrawAmount("");
-      setWithdrawSuccess(`Withdrawal request for ₹${num.toLocaleString("en-IN")} submitted cleanly.`);
+      setWithdrawSuccess(`Withdrawal request for ₹${num.toLocaleString("en-IN")} submitted.`);
       toast({
         tone: "success",
         title: "Withdrawal request submitted",
@@ -430,16 +430,6 @@ function SupportChatDialog({
                     {requestingWithdraw ? "Submitting…" : "Request Withdrawal"}
                   </button>
                 </form>
-
-                <div className="text-center">
-                  <button
-                    type="button"
-                    onClick={() => setEditingBank(true)}
-                    className="text-xs font-medium text-muted underline-offset-2 hover:text-text hover:underline"
-                  >
-                    Update bank details
-                  </button>
-                </div>
               </div>
             ) : bankAccount?.status === "PENDING" && !editingBank ? (
               <div className="space-y-4">

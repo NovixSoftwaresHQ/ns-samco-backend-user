@@ -7,6 +7,7 @@ import { events } from "../events.ts";
 import { invalid } from "../lib/errors.ts";
 import { reqId } from "../lib/http.ts";
 import { createNotification } from "../notifications/service.ts";
+import { messageDto, threadDto } from "../support/routes.ts";
 import type { TradingService } from "../trading/service.ts";
 
 const submitBankSchema = z
@@ -83,6 +84,9 @@ export function bankRouter(trading: TradingService): Router {
         select: { id: true, displayName: true, clientCode: true, phone: true },
       });
       const existing = await tx.bankAccount.findUnique({ where: { userId } });
+      if (existing?.status === "VERIFIED") {
+        throw invalid("Your verified bank account cannot be updated.");
+      }
       const saved = await tx.bankAccount.upsert({
         where: { userId },
         create: {
@@ -190,6 +194,45 @@ export function bankRouter(trading: TradingService): Router {
         requestId: reqId(req),
       });
 
+      const chatBody = [
+        `Withdrawal Request: ₹${amount.toLocaleString("en-IN")}`,
+        `Bank: ${bank.bankName}`,
+        `Account Holder: ${bank.accountHolderName}`,
+        `Account Number: ${bank.accountNumber}`,
+        `IFSC: ${bank.ifscCode}`,
+      ].join("\n");
+      const rawPreview = `Withdrawal Request: ₹${amount.toLocaleString("en-IN")} (${bank.bankName})`;
+      const preview = rawPreview.length > 110 ? `${rawPreview.slice(0, 107)}…` : rawPreview;
+      const now = new Date();
+
+      const thread = await tx.supportThread.upsert({
+        where: { userId },
+        create: {
+          userId,
+          status: "OPEN",
+          unreadByAdmin: 1,
+          unreadByUser: 0,
+          lastMessageAt: now,
+          lastMessagePreview: preview,
+        },
+        update: {
+          status: "OPEN",
+          unreadByAdmin: { increment: 1 },
+          lastMessageAt: now,
+          lastMessagePreview: preview,
+        },
+      });
+      const message = await tx.supportMessage.create({
+        data: {
+          threadId: thread.id,
+          senderUserId: userId,
+          senderRole: "USER",
+          body: chatBody,
+          createdAt: now,
+        },
+        include: { sender: { select: { displayName: true, clientCode: true } } },
+      });
+
       const admins = await tx.user.findMany({
         where: { role: "ADMIN", status: "ACTIVE" },
         select: { id: true },
@@ -201,7 +244,7 @@ export function bankRouter(trading: TradingService): Router {
             kind: "WITHDRAW_REQUEST",
             title: `Withdrawal ₹${amount.toLocaleString("en-IN")}: ${user.displayName}`,
             body: `${user.clientCode} requested ₹${amount.toLocaleString("en-IN")} to ${bank.bankName} (${bank.ifscCode}).`,
-            linkPath: `/admin/users/${userId}`,
+            linkPath: `/admin/chat?userId=${userId}`,
           }),
         ),
       );
@@ -210,13 +253,21 @@ export function bankRouter(trading: TradingService): Router {
         userId,
         kind: "WITHDRAW_REQUEST",
         title: `Withdrawal request ₹${amount.toLocaleString("en-IN")}`,
-        body: `Submitted to verified ${bank.bankName} (${bank.ifscCode}). Processing shortly.`,
+        body: `Submitted to verified ${bank.bankName} (${bank.ifscCode}).`,
         linkPath: "/funds",
       });
 
-      return { admins, adminNotifications, userNotification };
+      return {
+        admins,
+        adminNotifications,
+        userNotification,
+        thread: threadDto(thread),
+        message: messageDto(message),
+      };
     });
 
+    events.user(userId, "chat.message", { thread: result.thread, message: result.message });
+    events.adminChat({ thread: result.thread, message: result.message });
     for (let i = 0; i < result.admins.length; i++) {
       events.user(result.admins[i]!.id, "notification.created", result.adminNotifications[i]!);
     }

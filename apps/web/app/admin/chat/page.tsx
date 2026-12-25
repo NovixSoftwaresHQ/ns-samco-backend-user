@@ -11,7 +11,7 @@ import { Pnl } from "@/components/ui/Change";
 import { Card, Empty, Spinner } from "@/components/ui/Empty";
 import { api, errorMessage } from "@/lib/api";
 import { fmtDate, fmtDateTime, fmtMoney, fmtTime } from "@/lib/format";
-import type { Funds, SupportMessage, SupportThread, User } from "@/lib/types";
+import type { BankAccount, Funds, SupportMessage, SupportThread, User } from "@/lib/types";
 
 interface ThreadSummary extends SupportThread {
   user: User & {
@@ -27,6 +27,7 @@ interface ThreadDetail {
   messages: SupportMessage[];
   user: User & { ordersCount: number; tradesCount: number; openPositions: number };
   funds: Funds;
+  bankAccount?: BankAccount | null;
 }
 
 function AdminLiveChatsInner() {
@@ -436,6 +437,53 @@ function AdminLiveChatsInner() {
                     {detail.user.openPositions} pos · {detail.user.ordersCount} orders · {detail.user.tradesCount} trades
                   </span>
                 </div>
+              </div>
+
+              <div className="space-y-2 border-t border-line pt-3">
+                <p className="text-[11px] font-semibold tracking-wide text-muted uppercase">Bank Verification</p>
+                {!detail.bankAccount ? (
+                  <p className="text-[11px] text-muted">No bank account submitted yet.</p>
+                ) : (
+                  <div className="space-y-1.5 rounded-xl border border-line bg-panel-2 p-2.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-text">{detail.bankAccount.bankName}</span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          detail.bankAccount.status === "VERIFIED"
+                            ? "bg-buy-soft text-up"
+                            : detail.bankAccount.status === "REJECTED"
+                              ? "bg-sell-soft text-down"
+                              : "bg-sky-soft text-brand-2"
+                        }`}
+                      >
+                        {detail.bankAccount.status}
+                      </span>
+                    </div>
+                    <p className="text-muted">Holder: <span className="text-text">{detail.bankAccount.accountHolderName}</span></p>
+                    <p className="num text-muted">A/C: <span className="text-text">{detail.bankAccount.accountNumber}</span></p>
+                    <p className="num text-muted">IFSC: <span className="text-text">{detail.bankAccount.ifscCode}</span></p>
+                    {detail.bankAccount.status === "PENDING" && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const res = await api<{ bankAccount: BankAccount }>(`/admin/bank-accounts/${detail.user.id}/approve`, {
+                              method: "POST",
+                              body: {},
+                            });
+                            setDetail((d) => (d ? { ...d, bankAccount: res.bankAccount } : d));
+                            toast({ tone: "success", title: "Bank account approved" });
+                          } catch (err) {
+                            toast({ tone: "error", title: "Approval failed", body: errorMessage(err) });
+                          }
+                        }}
+                        className="mt-1 w-full rounded-full bg-up py-1 text-[11px] font-semibold text-white hover:brightness-110"
+                      >
+                        Approve Bank Account
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2 border-t border-line pt-3">
