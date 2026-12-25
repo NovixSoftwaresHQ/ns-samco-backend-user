@@ -5,7 +5,7 @@ import { useAccount } from "@/components/providers/AccountProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { useSupportChat } from "@/components/terminal/SupportChatModal";
 import { api, errorMessage } from "@/lib/api";
-import { fmt, fmtTime } from "@/lib/format";
+import { fmt, fmtDuration, fmtTime } from "@/lib/format";
 import { useQuote } from "@/lib/quotes-store";
 import type { Instrument, TimedTrade } from "@/lib/types";
 
@@ -16,6 +16,11 @@ const DURATIONS = [
   { sec: 300, label: "5m" },
   { sec: 900, label: "15m" },
 ] as const;
+
+type DurationUnit = "sec" | "min" | "hr";
+const UNIT_FACTOR: Record<DurationUnit, number> = { sec: 1, min: 60, hr: 3600 };
+const MIN_DURATION_SEC = 10;
+const MAX_DURATION_SEC = 86_400;
 
 const STAKE_PRESETS = ["100", "500", "1000", "5000"] as const;
 const PERCENT_PRESETS = ["10", "25", "50", "75", "100"] as const;
@@ -106,9 +111,37 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
   const { openChat } = useSupportChat();
   const quote = useQuote(instrument.id);
   const [durationSec, setDurationSec] = useState<number>(60);
+  const [customDurValue, setCustomDurValue] = useState<string>("1");
+  const [customDurUnit, setCustomDurUnit] = useState<DurationUnit>("min");
   const [stake, setStake] = useState<string>("500");
   const [riskPercent, setRiskPercent] = useState<string>("20");
   const [busySide, setBusySide] = useState<"BUY" | "SELL" | null>(null);
+
+  function selectPresetDuration(sec: number) {
+    setDurationSec(sec);
+    if (sec >= 3600 && sec % 3600 === 0) {
+      setCustomDurValue(String(sec / 3600));
+      setCustomDurUnit("hr");
+    } else if (sec >= 60 && sec % 60 === 0) {
+      setCustomDurValue(String(sec / 60));
+      setCustomDurUnit("min");
+    } else {
+      setCustomDurValue(String(sec));
+      setCustomDurUnit("sec");
+    }
+  }
+
+  function applyCustomDuration(valStr: string, unit: DurationUnit) {
+    const cleaned = valStr.replace(/[^\d]/g, "");
+    setCustomDurValue(cleaned);
+    setCustomDurUnit(unit);
+    const n = Number(cleaned);
+    if (cleaned !== "" && Number.isFinite(n) && n > 0) {
+      setDurationSec(Math.round(n * UNIT_FACTOR[unit]));
+    } else {
+      setDurationSec(0);
+    }
+  }
 
   const symbolTimers = useMemo(
     () => account.timedTrades.filter((t) => t.instrumentId === instrument.id),
@@ -126,6 +159,14 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
   const outcomeAmount = Math.round(((stakeNum * pctNum) / 100) * 100) / 100;
 
   async function submit(side: "BUY" | "SELL") {
+    if (!Number.isInteger(durationSec) || durationSec < MIN_DURATION_SEC || durationSec > MAX_DURATION_SEC) {
+      toast({
+        tone: "error",
+        title: "Invalid expiry timer",
+        body: `Enter a duration between ${MIN_DURATION_SEC}s and 24h.`,
+      });
+      return;
+    }
     if (!Number.isFinite(rawStake) || stakeNum < 100) {
       toast({ tone: "error", title: "Minimum trade amount ₹100", body: "Enter at least ₹100.00 to place a timer trade." });
       return;
@@ -157,7 +198,7 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
       await account.refresh(["timed", "funds"]);
       toast({
         tone: "info",
-        title: `${instrument.symbol} timer started (${durationSec >= 60 ? `${durationSec / 60}m` : `${durationSec}s`})`,
+        title: `${instrument.symbol} timer started (${fmtDuration(durationSec)})`,
         body: `${side === "BUY" ? "Buy · Up" : "Sell · Down"} · ₹${fmt(r.timedTrade.stake, 2)} (±${pctNum}% = ₹${fmt(outcomeAmount, 2)}) @ ₹${fmt(r.timedTrade.entryPrice, instrument.displayDecimals)}`,
       });
     } catch (err) {
@@ -202,13 +243,23 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
       <div className="grid gap-3 md:grid-cols-2">
         <div className="space-y-3">
           <div>
-            <p className="mb-1.5 text-[11px] font-medium text-muted">Expiry Timer</p>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Expiry timer">
+            <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-medium text-muted">Expiry Timer</span>
+              <span className="num text-muted">
+                Selected:{" "}
+                <strong className={durationSec >= MIN_DURATION_SEC && durationSec <= MAX_DURATION_SEC ? "text-text" : "text-down"}>
+                  {durationSec >= MIN_DURATION_SEC && durationSec <= MAX_DURATION_SEC
+                    ? fmtDuration(durationSec)
+                    : `Min ${MIN_DURATION_SEC}s – Max 24h`}
+                </strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Expiry timer">
               {DURATIONS.map((d) => (
                 <button
                   key={d.sec}
                   type="button"
-                  onClick={() => setDurationSec(d.sec)}
+                  onClick={() => selectPresetDuration(d.sec)}
                   aria-pressed={durationSec === d.sec}
                   className={`num rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                     durationSec === d.sec
@@ -219,6 +270,27 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
                   {d.label}
                 </button>
               ))}
+              <div className="inline-flex h-8 items-center overflow-hidden rounded-full border border-line bg-pill-idle focus-within:border-brand-2 focus-within:bg-panel">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={customDurValue}
+                  onChange={(e) => applyCustomDuration(e.target.value, customDurUnit)}
+                  placeholder="Custom"
+                  aria-label="Custom expiry duration"
+                  className="num h-full w-14 bg-transparent pl-3 pr-1 text-xs font-semibold text-text outline-none"
+                />
+                <select
+                  value={customDurUnit}
+                  onChange={(e) => applyCustomDuration(customDurValue, e.target.value as DurationUnit)}
+                  aria-label="Custom expiry unit"
+                  className="h-full cursor-pointer border-l border-line bg-transparent px-2 text-[11px] font-semibold text-muted outline-none hover:text-text"
+                >
+                  <option value="sec">sec</option>
+                  <option value="min">min</option>
+                  <option value="hr">hr</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -354,7 +426,7 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
                 t.status === "WON" ? "bg-buy-soft text-buy" : "bg-sell-soft text-sell"
               }`}
             >
-              {t.side === "BUY" ? "Up" : "Down"} {t.durationSec >= 60 ? `${t.durationSec / 60}m` : `${t.durationSec}s`} ·{" "}
+              {t.side === "BUY" ? "Up" : "Down"} {fmtDuration(t.durationSec)} ·{" "}
               {Number(t.pnl) >= 0 ? `+₹${fmt(t.pnl, 2)}` : `-₹${fmt(Math.abs(Number(t.pnl)), 2)}`} ({fmtTime(t.settledAt ?? t.openedAt)})
             </span>
           ))}

@@ -13,7 +13,7 @@ import { Pnl } from "@/components/ui/Change";
 import { Card, Empty, Spinner, Tabs } from "@/components/ui/Empty";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { api, errorMessage } from "@/lib/api";
-import { fmt, fmtDateTime, fmtMoney, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
+import { fmt, fmtDateTime, fmtDuration, fmtMoney, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
 import type { BankAccount, Funds, FundTxn, Holding, Order, Position, TimedTrade, Trade, TradeOutcomeMode, User, WithdrawRequest } from "@/lib/types";
 
 interface Detail {
@@ -491,7 +491,7 @@ export default function AdminUserDetailPage() {
                         <span className={t.side === "BUY" ? "font-semibold text-buy" : "font-semibold text-sell"}>
                           {t.side === "BUY" ? "Buy · Up" : "Sell · Down"}
                         </span>{" "}
-                        {t.symbol} ({t.durationSec >= 60 ? `${t.durationSec / 60}m` : `${t.durationSec}s`})
+                        {t.symbol} ({fmtDuration(t.durationSec)})
                       </td>
                       <td className="px-2 py-2 text-right">₹{fmt(t.stake, 2)}</td>
                       <td className="px-2 py-2 text-right">

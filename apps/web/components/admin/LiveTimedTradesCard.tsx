@@ -7,7 +7,7 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { formatCountdown, isTimedExpiredWaiting, useNowTick } from "@/components/terminal/TimerTradePanel";
 import { Card } from "@/components/ui/Empty";
 import { api, errorMessage } from "@/lib/api";
-import { fmt, fmtDateTime } from "@/lib/format";
+import { fmt, fmtDateTime, fmtDuration } from "@/lib/format";
 import type { TimedTrade } from "@/lib/types";
 
 type TimedRow = TimedTrade & {
@@ -130,7 +130,7 @@ export function LiveTimedTradesCard({ userId }: { userId?: string }) {
                       <span className={`font-semibold ${t.side === "BUY" ? "text-buy" : "text-sell"}`}>
                         {t.side === "BUY" ? "Buy · Up" : "Sell · Down"}
                       </span>{" "}
-                      {t.symbol} · {t.durationSec >= 60 ? `${t.durationSec / 60}m` : `${t.durationSec}s`}
+                      {t.symbol} · {fmtDuration(t.durationSec)}
                     </td>
                     <td className="px-2 py-2 text-right font-semibold">₹{fmt(t.stake, 2)}</td>
                     <td className="px-2 py-2 text-right">{fmt(t.entryPrice, t.displayDecimals)}</td>

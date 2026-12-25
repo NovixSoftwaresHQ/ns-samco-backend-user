@@ -10,7 +10,7 @@ import { Pnl } from "@/components/ui/Change";
 import { Card, Empty, Spinner, Tabs, SplitCanvasHeader } from "@/components/ui/Empty";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { api, errorMessage } from "@/lib/api";
-import { fmt, fmtDateTime, fmtTime, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
+import { fmt, fmtDateTime, fmtDuration, fmtTime, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
 import { useQuote } from "@/lib/quotes-store";
 import type { GttOrder, OptionStrategyItem, Order, Trade } from "@/lib/types";
 
@@ -336,7 +336,7 @@ export default function OrdersPage() {
                           </span>
                         </td>
                         <td className="px-2 py-2.5 font-medium">{t.symbol}</td>
-                        <td className="px-2 py-2.5 text-right">{t.durationSec >= 60 ? `${t.durationSec / 60}m` : `${t.durationSec}s`}</td>
+                        <td className="px-2 py-2.5 text-right">{fmtDuration(t.durationSec)}</td>
                         <td className="px-2 py-2.5 text-right">₹{fmt(t.stake, 2)}</td>
                         <td className="px-2 py-2.5 text-right">{fmt(t.entryPrice, t.displayDecimals)}</td>
                         <td className="px-2 py-2.5 text-right">{t.exitPrice ? fmt(t.exitPrice, t.displayDecimals) : "—"}</td>

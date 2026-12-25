@@ -13,7 +13,22 @@ import { createNotification, type NotificationDto } from "../notifications/servi
 import { computeFunds, marginBps } from "./math.ts";
 
 export const TIMED_DURATIONS = [30, 60, 180, 300, 900] as const;
+export const MIN_TIMED_DURATION_SEC = 10;
+export const MAX_TIMED_DURATION_SEC = 86_400; // 24 hours
 export const DEFAULT_PAYOUT_BPS = 10000; // 100% default win/loss of trade amount
+
+function formatDuration(sec: number): string {
+  const total = Math.max(0, Math.round(sec));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const parts: string[] = [];
+  if (h > 0) parts.push(`${h}h`);
+  if (m > 0) parts.push(`${m}m`);
+  if (s > 0) parts.push(`${s}s`);
+  return parts.join(" ");
+}
 
 const stakeSchema = z
   .string()
@@ -30,9 +45,11 @@ export const createTimedTradeSchema = z
   .object({
     instrumentId: z.uuid(),
     side: z.enum(["BUY", "SELL"]),
-    durationSec: z.number().int().refine((v) => (TIMED_DURATIONS as readonly number[]).includes(v), {
-      message: "Choose 30s, 1m, 3m, 5m or 15m timer",
-    }),
+    durationSec: z
+      .number()
+      .int("Duration must be a whole number of seconds")
+      .min(MIN_TIMED_DURATION_SEC, `Minimum expiry timer is ${MIN_TIMED_DURATION_SEC} seconds`)
+      .max(MAX_TIMED_DURATION_SEC, "Maximum expiry timer is 24 hours"),
     stake: stakeSchema.optional(),
     stakePercent: percentSchema.optional(),
     riskPercent: percentSchema.optional(),
@@ -383,7 +400,7 @@ export class TimedTradeService {
         userId: row.userId,
         kind: won ? "TIMED_TRADE_WON" : "TIMED_TRADE_LOST",
         title: won ? `${symbol} Timer Won · +₹${outcomeDelta.toFixed(2)}` : `${symbol} Timer Closed · -₹${outcomeDelta.toFixed(2)}`,
-        body: `${sideLabel} (${row.durationSec}s) · Entry ₹${dec(row.entryPrice).toFixed(dp)} → Exit ₹${exitPrice.toFixed(dp)}`,
+        body: `${sideLabel} (${formatDuration(row.durationSec)}) · Entry ₹${dec(row.entryPrice).toFixed(dp)} → Exit ₹${exitPrice.toFixed(dp)}`,
         linkPath: inst ? `/chart/${inst.symbol}` : "/orders",
       });
 

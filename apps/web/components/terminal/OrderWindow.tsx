@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError, errorMessage, newIdempotencyKey } from "@/lib/api";
-import { fmt, fmtMoney, fmtPct, tickDecimals } from "@/lib/format";
+import { fmt, fmtDuration, fmtMoney, fmtPct, tickDecimals } from "@/lib/format";
 import { useQuote } from "@/lib/quotes-store";
 import type { Depth, Instrument, Order, OrderType, Product, Quote, Side, TimedTrade } from "@/lib/types";
 import { useAccount } from "../providers/AccountProvider";
@@ -90,7 +90,35 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
 
   const [mode, setMode] = useState<"timer" | "standard" | "gtt">(modify ? "standard" : "timer");
   const [durationSec, setDurationSec] = useState<number>(60);
+  const [customDurValue, setCustomDurValue] = useState<string>("1");
+  const [customDurUnit, setCustomDurUnit] = useState<"sec" | "min" | "hr">("min");
   const [stake, setStake] = useState<string>("500");
+
+  const unitFactor = { sec: 1, min: 60, hr: 3600 } as const;
+  function selectPresetDuration(sec: number) {
+    setDurationSec(sec);
+    if (sec >= 3600 && sec % 3600 === 0) {
+      setCustomDurValue(String(sec / 3600));
+      setCustomDurUnit("hr");
+    } else if (sec >= 60 && sec % 60 === 0) {
+      setCustomDurValue(String(sec / 60));
+      setCustomDurUnit("min");
+    } else {
+      setCustomDurValue(String(sec));
+      setCustomDurUnit("sec");
+    }
+  }
+  function applyCustomDuration(valStr: string, unit: "sec" | "min" | "hr") {
+    const cleaned = valStr.replace(/[^\d]/g, "");
+    setCustomDurValue(cleaned);
+    setCustomDurUnit(unit);
+    const n = Number(cleaned);
+    if (cleaned !== "" && Number.isFinite(n) && n > 0) {
+      setDurationSec(Math.round(n * unitFactor[unit]));
+    } else {
+      setDurationSec(0);
+    }
+  }
 
   // GTT / Target + Stop-Loss / Trailing SL / OTO fields
   const [gttTrigger, setGttTrigger] = useState<string>(quote?.ltp ?? "");
@@ -195,6 +223,10 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
         setError(`Trading in ${inst.symbol} is currently halted`);
         return;
       }
+      if (!Number.isInteger(durationSec) || durationSec < 10 || durationSec > 86_400) {
+        setError("Enter an expiry duration between 10s and 24h");
+        return;
+      }
       if (!stakeValid) {
         setError("Minimum timer trade stake is ₹100.00");
         return;
@@ -218,7 +250,7 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
         await account.refresh(["timed", "funds"]);
         toast({
           tone: "info",
-          title: `${inst.symbol} timer started (${durationSec >= 60 ? `${durationSec / 60}m` : `${durationSec}s`})`,
+          title: `${inst.symbol} timer started (${fmtDuration(durationSec)})`,
           body: `${side === "BUY" ? "Buy · Up" : "Sell · Down"} · ₹${fmt(timedTrade.stake, 2)} @ ₹${fmt(timedTrade.entryPrice, inst.displayDecimals)}`,
         });
         onClose();
@@ -493,13 +525,21 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
           {mode === "timer" && !modify ? (
             <div className="space-y-4 px-4 pt-4 pb-4">
               <div>
-                <p className="mb-1.5 text-[11px] font-medium text-muted">Expiry Timer</p>
-                <div className="flex flex-wrap gap-2">
+                <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-muted">Expiry Timer</span>
+                  <span className="num text-muted">
+                    Selected:{" "}
+                    <strong className={durationSec >= 10 && durationSec <= 86_400 ? "text-text" : "text-down"}>
+                      {durationSec >= 10 && durationSec <= 86_400 ? fmtDuration(durationSec) : "Min 10s – Max 24h"}
+                    </strong>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
                   {TIMED_DURATIONS.map((d) => (
                     <button
                       key={d.sec}
                       type="button"
-                      onClick={() => setDurationSec(d.sec)}
+                      onClick={() => selectPresetDuration(d.sec)}
                       className={`num rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                         durationSec === d.sec
                           ? isBuy
@@ -511,6 +551,27 @@ function OrderWindow({ ticket, onClose }: { ticket: OrderTicket; onClose: () => 
                       {d.label}
                     </button>
                   ))}
+                  <div className="inline-flex h-8 items-center overflow-hidden rounded-full border border-line bg-panel focus-within:border-brand-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={customDurValue}
+                      onChange={(e) => applyCustomDuration(e.target.value, customDurUnit)}
+                      placeholder="Custom"
+                      aria-label="Custom expiry duration"
+                      className="num h-full w-14 bg-transparent pl-3 pr-1 text-xs font-semibold text-text outline-none"
+                    />
+                    <select
+                      value={customDurUnit}
+                      onChange={(e) => applyCustomDuration(customDurValue, e.target.value as "sec" | "min" | "hr")}
+                      aria-label="Custom expiry unit"
+                      className="h-full cursor-pointer border-l border-line bg-transparent px-2 text-[11px] font-semibold text-muted outline-none hover:text-text"
+                    >
+                      <option value="sec">sec</option>
+                      <option value="min">min</option>
+                      <option value="hr">hr</option>
+                    </select>
+                  </div>
                 </div>
               </div>
 

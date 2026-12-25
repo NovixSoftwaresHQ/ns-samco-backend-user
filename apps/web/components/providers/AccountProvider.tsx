@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
 import { fetchTerminalBootstrap } from "@/lib/bootstrap";
+import { fmtDuration } from "@/lib/format";
 import type { BankAccount, Funds, Holding, Notification, Order, Position, SupportThread, TimedTrade, Watchlist, WithdrawRequest } from "@/lib/types";
 import { useLive } from "./LiveProvider";
 import { useToast } from "./ToastProvider";
@@ -177,7 +178,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
           toast({
             tone: t.status === "WON" ? "success" : "error",
             title: t.status === "WON" ? `${sym} Timer Won (+₹${absPnl})` : `${sym} Timer Settled (-₹${absPnl})`,
-            body: `${t.side === "BUY" ? "Buy · Up" : "Sell · Down"} (${t.durationSec}s) · Exit ₹${t.exitPrice ?? t.entryPrice}`,
+            body: `${t.side === "BUY" ? "Buy · Up" : "Sell · Down"} (${fmtDuration(t.durationSec)}) · Exit ₹${t.exitPrice ?? t.entryPrice}`,
           });
         }
         schedule(["funds"]);

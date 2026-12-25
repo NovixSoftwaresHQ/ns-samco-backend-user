@@ -11,7 +11,7 @@ import { Pnl } from "@/components/ui/Change";
 import { Card, Empty, Spinner } from "@/components/ui/Empty";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { api } from "@/lib/api";
-import { fmt, fmtDateTime, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
+import { fmt, fmtDateTime, fmtDuration, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
 import type { Order, OrderStatus, TimedTrade } from "@/lib/types";
 
 type Row = Order & { user: { id: string; displayName: string; clientCode: string } };
@@ -133,7 +133,7 @@ export default function AdminOrdersPage() {
                         <span className={`font-semibold ${t.side === "BUY" ? "text-buy" : "text-sell"}`}>
                           {t.side === "BUY" ? "Buy · Up" : "Sell · Down"}
                         </span>{" "}
-                        {t.symbol} · {t.durationSec >= 60 ? `${t.durationSec / 60}m` : `${t.durationSec}s`}
+                        {t.symbol} · {fmtDuration(t.durationSec)}
                       </td>
                       <td className="px-2 py-2 text-right">₹{fmt(t.stake, 2)}</td>
                       <td className="px-2 py-2 text-right">

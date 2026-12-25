@@ -78,3 +78,17 @@ export function tickDecimals(tick: string): number {
   const [, frac] = tick.split(".");
   return frac ? frac.replace(/0+$/, "").length : 0;
 }
+
+/** Human-readable timer duration (e.g. 45 -> "45s", 90 -> "1m 30s", 3600 -> "1h"). */
+export function fmtDuration(sec: number): string {
+  const total = Math.max(0, Math.round(sec));
+  if (total < 60) return `${total}s`;
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const parts: string[] = [];
+  if (h > 0) parts.push(`${h}h`);
+  if (m > 0) parts.push(`${m}m`);
+  if (s > 0) parts.push(`${s}s`);
+  return parts.join(" ");
+}
