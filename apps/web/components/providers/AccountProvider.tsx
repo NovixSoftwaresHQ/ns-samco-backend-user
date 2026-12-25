@@ -173,9 +173,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         });
         if (wasActive && (t.status === "WON" || t.status === "LOST")) {
           const sym = t.symbol ?? "Trade";
+          const absPnl = Math.abs(Number(t.pnl)).toFixed(2);
           toast({
             tone: t.status === "WON" ? "success" : "error",
-            title: t.status === "WON" ? `${sym} Timer Won (+₹${t.pnl})` : `${sym} Timer Settled (-₹${t.stake})`,
+            title: t.status === "WON" ? `${sym} Timer Won (+₹${absPnl})` : `${sym} Timer Settled (-₹${absPnl})`,
             body: `${t.side === "BUY" ? "Buy · Up" : "Sell · Down"} (${t.durationSec}s) · Exit ₹${t.exitPrice ?? t.entryPrice}`,
           });
         }

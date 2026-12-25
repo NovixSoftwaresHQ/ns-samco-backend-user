@@ -13,18 +13,18 @@ import { createNotification, type NotificationDto } from "../notifications/servi
 import { computeFunds, marginBps } from "./math.ts";
 
 export const TIMED_DURATIONS = [30, 60, 180, 300, 900] as const;
-export const DEFAULT_PAYOUT_BPS = 10000; // +100% net profit (win or lose exact selected % stake)
+export const DEFAULT_PAYOUT_BPS = 10000; // 100% default win/loss of trade amount
 
 const stakeSchema = z
   .string()
   .trim()
-  .regex(/^\d{1,9}(\.\d{1,2})?$/, "Enter a valid coin stake amount");
+  .regex(/^\d{1,9}(\.\d{1,2})?$/, "Enter a valid trade amount");
 
-const stakePercentSchema = z.coerce
+const percentSchema = z.coerce
   .number()
   .finite()
-  .min(0.01, "Select at least 0.01%")
-  .max(100, "Cannot bet more than 100%");
+  .min(1, "Choose at least 1%")
+  .max(100, "Maximum is 100%");
 
 export const createTimedTradeSchema = z
   .object({
@@ -34,11 +34,12 @@ export const createTimedTradeSchema = z
       message: "Choose 30s, 1m, 3m, 5m or 15m timer",
     }),
     stake: stakeSchema.optional(),
-    stakePercent: stakePercentSchema.optional(),
+    stakePercent: percentSchema.optional(),
+    riskPercent: percentSchema.optional(),
   })
   .strict()
   .refine((v) => v.stake !== undefined || v.stakePercent !== undefined, {
-    message: "Provide a bet percentage or stake amount",
+    message: "Provide a trade amount",
   });
 
 export type TimedTradeRow = Awaited<ReturnType<Tx["timedTrade"]["findUniqueOrThrow"]>>;
@@ -137,9 +138,12 @@ export class TimedTradeService {
     if (!q) throw invalidOrder("No live quote available");
 
     const requestedStake = input.stake !== undefined ? money(dec(input.stake)) : null;
-    if (requestedStake && requestedStake.lt(1)) {
-      throw invalidOrder("Minimum timer trade stake is ₹1.00");
+    if (requestedStake && requestedStake.lt(100)) {
+      throw invalidOrder("Minimum timer trade amount is ₹100.00");
     }
+
+    const payoutBps =
+      input.riskPercent !== undefined ? Math.round(input.riskPercent * 100) : DEFAULT_PAYOUT_BPS;
 
     const dto = await withTx(async (tx) => {
       await lockUser(tx, userId);
@@ -176,17 +180,15 @@ export class TimedTradeService {
       });
 
       const stake =
-        input.stakePercent !== undefined
-          ? money(funds.availableMargin.times(dec(input.stakePercent)).div(100))
-          : requestedStake!;
+        requestedStake ?? money(funds.availableMargin.times(dec(input.stakePercent!)).div(100));
 
-      if (stake.lt(1)) {
-        throw invalidOrder("Minimum timer trade stake is ₹1.00");
+      if (stake.lt(100)) {
+        throw invalidOrder("Minimum timer trade amount is ₹100.00");
       }
 
       if (funds.availableMargin.lt(stake)) {
         throw invalidOrder(
-          `Insufficient available margin: need ₹${stake.toFixed(2)}, available ₹${funds.availableMargin.toFixed(2)}`,
+          `Insufficient available balance: need ₹${stake.toFixed(2)}, available ₹${funds.availableMargin.toFixed(2)}`,
         );
       }
 
@@ -198,7 +200,7 @@ export class TimedTradeService {
           instrumentId: inst.id,
           side: input.side,
           stake: stake.toFixed(2),
-          payoutBps: DEFAULT_PAYOUT_BPS,
+          payoutBps,
           durationSec: input.durationSec,
           entryPrice: q.ltp.toFixed(),
           status: "ACTIVE",
@@ -344,7 +346,8 @@ export class TimedTradeService {
       if (inst) exitPrice = roundToTick(exitPrice, inst.tickSize);
 
       const stake = dec(row.stake);
-      const pnl = won ? money(stake.times(row.payoutBps).div(10000)) : money(stake).negated();
+      const outcomeDelta = money(stake.times(row.payoutBps).div(10000));
+      const pnl = won ? outcomeDelta : outcomeDelta.negated();
       const balanceAfter = dec(account.cashBalance).plus(pnl);
       const symbol = inst?.symbol ?? "Instrument";
 
@@ -379,7 +382,7 @@ export class TimedTradeService {
       notification = await createNotification(tx, {
         userId: row.userId,
         kind: won ? "TIMED_TRADE_WON" : "TIMED_TRADE_LOST",
-        title: won ? `${symbol} Timer Won · +₹${pnl.toFixed(2)}` : `${symbol} Timer Closed · -₹${stake.toFixed(2)}`,
+        title: won ? `${symbol} Timer Won · +₹${outcomeDelta.toFixed(2)}` : `${symbol} Timer Closed · -₹${outcomeDelta.toFixed(2)}`,
         body: `${sideLabel} (${row.durationSec}s) · Entry ₹${dec(row.entryPrice).toFixed(dp)} → Exit ₹${exitPrice.toFixed(dp)}`,
         linkPath: inst ? `/chart/${inst.symbol}` : "/orders",
       });
