@@ -218,6 +218,11 @@ function SupportChatDialog({
     }
   }
 
+  const pendingWithdrawTotal = account.withdrawRequests
+    .filter((w) => w.status === "PENDING")
+    .reduce((sum, w) => sum + Number(w.amount), 0);
+  const withdrawableBalance = Math.max(0, Number(account.funds?.availableMargin ?? 0) - pendingWithdrawTotal);
+
   async function submitWithdrawal(e: React.FormEvent) {
     e.preventDefault();
     setBankErr(null);
@@ -225,6 +230,14 @@ function SupportChatDialog({
     const num = Number(withdrawAmount);
     if (!Number.isFinite(num) || num < 100) {
       setBankErr("Minimum withdrawal amount is ₹100");
+      return;
+    }
+    if (num > withdrawableBalance) {
+      setBankErr(
+        pendingWithdrawTotal > 0
+          ? `Only ₹${withdrawableBalance.toLocaleString("en-IN", { maximumFractionDigits: 2 })} remaining (₹${pendingWithdrawTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })} already pending).`
+          : `Insufficient withdrawable balance (₹${withdrawableBalance.toLocaleString("en-IN", { maximumFractionDigits: 2 })} available).`,
+      );
       return;
     }
     setRequestingWithdraw(true);
@@ -411,8 +424,15 @@ function SupportChatDialog({
                 {/* Withdraw Request Form */}
                 <form onSubmit={submitWithdrawal} className="rounded-[18px] border border-line bg-panel p-4 space-y-3">
                   <div className="flex items-center justify-between text-[12px]">
-                    <span className="font-medium text-muted">Withdrawable balance</span>
-                    <span className="num font-bold text-text">{fmtMoney(account.funds?.availableMargin ?? 0)}</span>
+                    <span className="font-medium text-muted">
+                      Withdrawable balance
+                      {pendingWithdrawTotal > 0 && (
+                        <span className="ml-1 text-[11px] text-muted">
+                          (₹{pendingWithdrawTotal.toLocaleString("en-IN", { maximumFractionDigits: 2 })} pending)
+                        </span>
+                      )}
+                    </span>
+                    <span className="num font-bold text-text">{fmtMoney(withdrawableBalance)}</span>
                   </div>
                   <label className="block">
                     <span className="mb-1 block text-[12px] font-medium text-muted">Withdrawal amount (₹)</span>

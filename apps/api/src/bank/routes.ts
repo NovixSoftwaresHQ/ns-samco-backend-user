@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { audit } from "../audit/audit.ts";
 import { auth, requireUser } from "../auth/middleware.ts";
-import { prisma } from "../db.ts";
+import { lockUser, prisma, withTx } from "../db.ts";
 import { events } from "../events.ts";
 import { dec, money } from "../lib/decimal.ts";
 import { invalid } from "../lib/errors.ts";
@@ -208,16 +208,29 @@ export function bankRouter(trading: TradingService): Router {
       throw invalid("Your bank account must be verified before submitting a withdrawal request.");
     }
 
-    const funds = await trading.getFunds(userId);
-    const available = Number(funds.availableMargin);
-    if (amount > available) {
-      throw invalid(
-        `Insufficient withdrawable balance (₹${available.toLocaleString("en-IN", { maximumFractionDigits: 2 })} available).`,
-      );
-    }
+    const requested = money(dec(amount));
 
-    const amountStr = money(dec(amount)).toFixed(2);
-    const result = await prisma().$transaction(async (tx) => {
+    const result = await withTx(async (tx) => {
+      await lockUser(tx, userId);
+      const [funds, pendingAgg] = await Promise.all([
+        trading.getFunds(userId),
+        tx.withdrawRequest.aggregate({
+          where: { userId, status: "PENDING" },
+          _sum: { amount: true },
+        }),
+      ]);
+      const available = dec(funds.availableMargin);
+      const pendingTotal = dec(pendingAgg._sum.amount ?? 0);
+      const remaining = available.minus(pendingTotal);
+      if (requested.gt(remaining)) {
+        const remainingNum = Math.max(0, Number(remaining.toFixed(2)));
+        throw invalid(
+          pendingTotal.gt(0)
+            ? `Only ₹${remainingNum.toLocaleString("en-IN", { maximumFractionDigits: 2 })} withdrawable (₹${Number(pendingTotal.toFixed(2)).toLocaleString("en-IN", { maximumFractionDigits: 2 })} already pending).`
+            : `Insufficient withdrawable balance (₹${remainingNum.toLocaleString("en-IN", { maximumFractionDigits: 2 })} available).`,
+        );
+      }
+
       const user = await tx.user.findUniqueOrThrow({
         where: { id: userId },
         select: { id: true, displayName: true, clientCode: true, phone: true, email: true, status: true },
@@ -226,7 +239,7 @@ export function bankRouter(trading: TradingService): Router {
       const created = await tx.withdrawRequest.create({
         data: {
           userId,
-          amount: amountStr,
+          amount: requested.toFixed(2),
           accountHolderName: bank.accountHolderName,
           bankName: bank.bankName,
           accountNumber: bank.accountNumber,

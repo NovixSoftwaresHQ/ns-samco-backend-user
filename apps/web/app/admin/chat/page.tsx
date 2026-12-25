@@ -50,6 +50,7 @@ function AdminLiveChatsInner() {
 
   const [coinModal, setCoinModal] = useState<{ outcome: "WIN" | "LOSS" } | null>(null);
   const [coinAmount, setCoinAmount] = useState("1000");
+  const [centerTab, setCenterTab] = useState<"chat" | "withdrawals">("chat");
   const [busyWithdrawId, setBusyWithdrawId] = useState<string | null>(null);
   const [rejectWithdrawTarget, setRejectWithdrawTarget] = useState<WithdrawRequest | null>(null);
 
@@ -214,7 +215,7 @@ function AdminLiveChatsInner() {
   }
 
   return (
-    <div className="mx-auto flex h-full max-w-[1440px] flex-col p-4 lg:p-6">
+    <div className="mx-auto flex h-[calc(100dvh-4.5rem)] min-h-[560px] max-w-[1440px] flex-col p-4 lg:p-6">
       <PageHeader
         title="Live support chats"
         subtitle="Real-time support chatrooms with full user profile, account, and coin management."
@@ -222,7 +223,7 @@ function AdminLiveChatsInner() {
 
       <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[310px_minmax(0,1fr)_310px]">
         {/* Left: Inbox */}
-        <Card className={`flex min-h-[380px] flex-col ${selectedUserId ? "hidden lg:flex" : "flex"}`}>
+        <Card className={`flex min-h-0 flex-col overflow-hidden ${selectedUserId ? "hidden lg:flex" : "flex"}`}>
           <div className="space-y-2.5 border-b border-line p-3">
             <input
               type="search"
@@ -318,7 +319,7 @@ function AdminLiveChatsInner() {
         </Card>
 
         {/* Center: Live Chatroom */}
-        <Card className={`flex min-h-[420px] flex-col ${!selectedUserId ? "hidden lg:flex" : "flex"}`}>
+        <Card className={`flex min-h-0 flex-col overflow-hidden ${!selectedUserId ? "hidden lg:flex" : "flex"}`}>
           {!selectedUserId ? (
             <Empty title="Select a conversation" body="Choose a user query on the left to reply live." />
           ) : loadingDetail && !detail ? (
@@ -364,170 +365,241 @@ function AdminLiveChatsInner() {
                 </div>
               </div>
 
-              {(detail.withdrawRequests?.length ?? 0) > 0 && (
-                <div className="space-y-2 border-b border-line bg-panel-2/60 p-3.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-bold tracking-wide text-muted uppercase">
-                      Server-Verified Withdrawal Requests ({detail.withdrawRequests!.length})
-                    </span>
-                    <span className="text-[10px] text-muted">Cannot be sent or faked from chat</span>
-                  </div>
-                  <div className="space-y-2">
-                    {detail.withdrawRequests!.map((w) => (
-                      <div
-                        key={w.id}
-                        className={`rounded-2xl border p-3 ${
-                          w.status === "PENDING"
-                            ? "border-up/45 bg-up/10"
-                            : w.status === "PROCESSED"
-                              ? "border-line bg-panel"
-                              : "border-sell/35 bg-sell-soft/40"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="rounded-full bg-cta-buy px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
-                              Verified Withdrawal
-                            </span>
-                            <span className="num text-[16px] font-bold text-text">₹{fmt(w.amount, 2)}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="num text-[11px] text-muted">{fmtDateTime(w.createdAt)}</span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                                w.status === "PROCESSED"
-                                  ? "bg-buy-soft text-up"
-                                  : w.status === "REJECTED"
-                                    ? "bg-sell-soft text-down"
-                                    : "bg-up/20 text-up"
-                              }`}
-                            >
-                              {w.status === "PROCESSED" ? "DEDUCTED & PAID" : w.status}
-                            </span>
-                          </div>
-                        </div>
+              {(() => {
+                const depositMessages = detail.messages.filter((m) => !m.body.startsWith("Withdrawal Request:"));
+                const withdrawList = detail.withdrawRequests ?? [];
+                const pendingWithdraws = withdrawList.filter((w) => w.status === "PENDING");
+                const pendingSum = pendingWithdraws.reduce((acc, w) => acc + Number(w.amount), 0);
 
-                        <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
-                          <div>
-                            <span className="text-muted">Bank:</span>{" "}
-                            <span className="font-semibold text-text">{w.bankName}</span>
-                          </div>
-                          <div>
-                            <span className="text-muted">Holder:</span>{" "}
-                            <span className="font-semibold text-text">{w.accountHolderName}</span>
-                          </div>
-                          <div>
-                            <span className="text-muted">A/C:</span>{" "}
-                            <span className="num font-semibold text-text">{w.accountNumber}</span>
-                          </div>
-                          <div>
-                            <span className="text-muted">IFSC:</span>{" "}
-                            <span className="num font-semibold text-text">{w.ifscCode}</span>
-                          </div>
-                        </div>
-
-                        {w.status === "PENDING" ? (
-                          <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={busyWithdrawId === w.id}
-                              onClick={async () => {
-                                setBusyWithdrawId(w.id);
-                                try {
-                                  const res = await api<{ withdrawRequest: WithdrawRequest; cashBalance: string }>(
-                                    `/admin/withdraw-requests/${w.id}/process`,
-                                    { method: "POST", body: {} },
-                                  );
-                                  toast({
-                                    tone: "success",
-                                    title: `Deducted ₹${fmt(w.amount, 2)}`,
-                                    body: `${detail.user.displayName} wallet balance is now ₹${fmt(res.cashBalance, 2)}.`,
-                                  });
-                                  await loadDetail(detail.user.id);
-                                  void loadThreads();
-                                } catch (err) {
-                                  toast({ tone: "error", title: "Deduction failed", body: errorMessage(err) });
-                                } finally {
-                                  setBusyWithdrawId(null);
-                                }
-                              }}
-                              className="rounded-full bg-up px-4 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
-                            >
-                              {busyWithdrawId === w.id ? "Deducting…" : `Deduct ₹${fmt(w.amount, 2)} & Approve`}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyWithdrawId === w.id}
-                              onClick={() => setRejectWithdrawTarget(w)}
-                              className="rounded-full border border-sell/40 px-3.5 py-1.5 text-xs font-semibold text-sell transition hover:bg-sell-soft disabled:opacity-50"
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        ) : w.note ? (
-                          <p className="mt-1.5 text-[11px] text-muted">Note: {w.note}</p>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div ref={listRef} className="scroll-thin flex-1 space-y-3 overflow-y-auto bg-bg/50 p-4">
-                {detail.messages.length === 0 ? (
-                  <p className="py-10 text-center text-xs text-muted">No messages in this thread yet. Send a message below to start.</p>
-                ) : (
-                  detail.messages.map((m) => {
-                    const isAdmin = m.senderRole === "ADMIN";
-                    return (
-                      <div key={m.id} className={`flex flex-col ${isAdmin ? "items-end" : "items-start"}`}>
-                        <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
-                          <span className="font-semibold text-text">{isAdmin ? `${m.senderName} (Support)` : detail.user.displayName}</span>
-                          <span>•</span>
-                          <span className="num">{fmtTime(m.createdAt)}</span>
-                        </div>
-                        <div
-                          className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap shadow-xs ${
-                            isAdmin ? "rounded-br-sm bg-cta-buy text-white" : "rounded-bl-sm border border-line bg-panel text-text"
+                return (
+                  <>
+                    {/* Center Tab Switcher */}
+                    <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-panel px-4 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setCenterTab("chat")}
+                          className={`rounded-full px-3.5 py-1 text-xs font-semibold transition ${
+                            centerTab === "chat"
+                              ? "bg-cta-buy text-white shadow-xs"
+                              : "bg-pill-idle text-pill-idle-text hover:text-text"
                           }`}
                         >
-                          {m.body}
-                        </div>
+                          Deposit &amp; Support Chat ({depositMessages.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCenterTab("withdrawals")}
+                          className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 text-xs font-semibold transition ${
+                            centerTab === "withdrawals"
+                              ? "bg-cta-buy text-white shadow-xs"
+                              : "bg-pill-idle text-pill-idle-text hover:text-text"
+                          }`}
+                        >
+                          <span>Withdraw Requests ({withdrawList.length})</span>
+                          {pendingWithdraws.length > 0 && (
+                            <span className="num rounded-full bg-up px-1.5 py-px text-[10px] font-bold text-white">
+                              {pendingWithdraws.length} pending
+                            </span>
+                          )}
+                        </button>
                       </div>
-                    );
-                  })
-                )}
-              </div>
+                      <span className="hidden text-[10px] text-muted sm:inline">
+                        {centerTab === "withdrawals" ? "Server-verified only" : "Live customer messages"}
+                      </span>
+                    </div>
 
-              <form onSubmit={sendReply} className="flex items-end gap-2 border-t border-line bg-panel p-3">
-                <textarea
-                  rows={1}
-                  maxLength={2000}
-                  value={reply}
-                  onChange={(e) => setReply(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void sendReply();
-                    }
-                  }}
-                  placeholder={`Reply to ${detail.user.displayName}…`}
-                  className="max-h-32 min-h-[40px] flex-1 resize-none rounded-2xl border border-line bg-panel-2 px-4 py-2 text-[13px] text-text outline-none focus:border-buy focus:bg-panel"
-                />
-                <button
-                  type="submit"
-                  disabled={!reply.trim() || sending}
-                  className="shrink-0 rounded-full bg-cta-buy px-5 py-2 text-[13px] font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
-                >
-                  {sending ? "Sending…" : "Send Reply"}
-                </button>
-              </form>
+                    {centerTab === "withdrawals" ? (
+                      <div className="scroll-thin min-h-0 flex-1 space-y-2.5 overflow-y-auto bg-bg/50 p-4">
+                        {withdrawList.length === 0 ? (
+                          <div className="flex h-full min-h-[200px] flex-col items-center justify-center text-center">
+                            <p className="text-[13px] font-semibold text-text">No withdrawal requests yet</p>
+                            <p className="mt-1 max-w-xs text-xs text-muted">
+                              Server-verified withdrawal requests from {detail.user.displayName} will appear here with 1-click wallet deduction.
+                            </p>
+                          </div>
+                        ) : (
+                          withdrawList.map((w) => (
+                            <div
+                              key={w.id}
+                              className={`rounded-2xl border p-3.5 ${
+                                w.status === "PENDING"
+                                  ? "border-up/45 bg-up/10"
+                                  : w.status === "PROCESSED"
+                                    ? "border-line bg-panel"
+                                    : "border-sell/35 bg-sell-soft/40"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <span className="rounded-full bg-cta-buy px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                                    Verified Withdrawal
+                                  </span>
+                                  <span className="num text-[16px] font-bold text-text">₹{fmt(w.amount, 2)}</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="num text-[11px] text-muted">{fmtDateTime(w.createdAt)}</span>
+                                  <span
+                                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                      w.status === "PROCESSED"
+                                        ? "bg-buy-soft text-up"
+                                        : w.status === "REJECTED"
+                                          ? "bg-sell-soft text-down"
+                                          : "bg-up/20 text-up"
+                                    }`}
+                                  >
+                                    {w.status === "PROCESSED" ? "DEDUCTED & PAID" : w.status}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+                                <div>
+                                  <span className="text-muted">Bank:</span>{" "}
+                                  <span className="font-semibold text-text">{w.bankName}</span>
+                                </div>
+                                <div>
+                                  <span className="text-muted">Holder:</span>{" "}
+                                  <span className="font-semibold text-text">{w.accountHolderName}</span>
+                                </div>
+                                <div>
+                                  <span className="text-muted">A/C:</span>{" "}
+                                  <span className="num font-semibold text-text">{w.accountNumber}</span>
+                                </div>
+                                <div>
+                                  <span className="text-muted">IFSC:</span>{" "}
+                                  <span className="num font-semibold text-text">{w.ifscCode}</span>
+                                </div>
+                              </div>
+
+                              {w.status === "PENDING" ? (
+                                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={busyWithdrawId === w.id}
+                                    onClick={async () => {
+                                      setBusyWithdrawId(w.id);
+                                      try {
+                                        const res = await api<{ withdrawRequest: WithdrawRequest; cashBalance: string }>(
+                                          `/admin/withdraw-requests/${w.id}/process`,
+                                          { method: "POST", body: {} },
+                                        );
+                                        toast({
+                                          tone: "success",
+                                          title: `Deducted ₹${fmt(w.amount, 2)}`,
+                                          body: `${detail.user.displayName} wallet balance is now ₹${fmt(res.cashBalance, 2)}.`,
+                                        });
+                                        await loadDetail(detail.user.id);
+                                        void loadThreads();
+                                      } catch (err) {
+                                        toast({ tone: "error", title: "Deduction failed", body: errorMessage(err) });
+                                      } finally {
+                                        setBusyWithdrawId(null);
+                                      }
+                                    }}
+                                    className="rounded-full bg-up px-4 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                                  >
+                                    {busyWithdrawId === w.id ? "Deducting…" : `Deduct ₹${fmt(w.amount, 2)} & Approve`}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyWithdrawId === w.id}
+                                    onClick={() => setRejectWithdrawTarget(w)}
+                                    className="rounded-full border border-sell/40 px-3.5 py-1.5 text-xs font-semibold text-sell transition hover:bg-sell-soft disabled:opacity-50"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              ) : w.note ? (
+                                <p className="mt-1.5 text-[11px] text-muted">Note: {w.note}</p>
+                              ) : null}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        {pendingWithdraws.length > 0 && (
+                          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-up/30 bg-up/10 px-4 py-2 text-xs">
+                            <span className="font-medium text-text">
+                              <strong className="num text-up">{pendingWithdraws.length} pending</strong> withdrawal request
+                              {pendingWithdraws.length > 1 ? "s" : ""} (
+                              <strong className="num">₹{fmt(pendingSum, 2)}</strong>)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setCenterTab("withdrawals")}
+                              className="rounded-full bg-up px-3 py-1 text-[11px] font-semibold text-white transition hover:brightness-110"
+                            >
+                              Review &amp; Deduct →
+                            </button>
+                          </div>
+                        )}
+
+                        <div ref={listRef} className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto bg-bg/50 p-4">
+                          {depositMessages.length === 0 ? (
+                            <p className="py-10 text-center text-xs text-muted">
+                              No deposit or support messages in this thread yet.
+                            </p>
+                          ) : (
+                            depositMessages.map((m) => {
+                              const isAdmin = m.senderRole === "ADMIN";
+                              return (
+                                <div key={m.id} className={`flex flex-col ${isAdmin ? "items-end" : "items-start"}`}>
+                                  <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
+                                    <span className="font-semibold text-text">
+                                      {isAdmin ? `${m.senderName} (Support)` : detail.user.displayName}
+                                    </span>
+                                    <span>•</span>
+                                    <span className="num">{fmtTime(m.createdAt)}</span>
+                                  </div>
+                                  <div
+                                    className={`max-w-[82%] rounded-2xl px-4 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap shadow-xs ${
+                                      isAdmin ? "rounded-br-sm bg-cta-buy text-white" : "rounded-bl-sm border border-line bg-panel text-text"
+                                    }`}
+                                  >
+                                    {m.body}
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+
+                        <form onSubmit={sendReply} className="flex shrink-0 items-end gap-2 border-t border-line bg-panel p-3">
+                          <textarea
+                            rows={1}
+                            maxLength={2000}
+                            value={reply}
+                            onChange={(e) => setReply(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter" && !e.shiftKey) {
+                                e.preventDefault();
+                                void sendReply();
+                              }
+                            }}
+                            placeholder={`Reply to ${detail.user.displayName}…`}
+                            className="max-h-32 min-h-[40px] flex-1 resize-none rounded-2xl border border-line bg-panel-2 px-4 py-2 text-[13px] text-text outline-none focus:border-buy focus:bg-panel"
+                          />
+                          <button
+                            type="submit"
+                            disabled={!reply.trim() || sending}
+                            className="shrink-0 rounded-full bg-cta-buy px-5 py-2 text-[13px] font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                          >
+                            {sending ? "Sending…" : "Send Reply"}
+                          </button>
+                        </form>
+                      </>
+                    )}
+                  </>
+                );
+              })()}
             </>
           )}
         </Card>
 
         {/* Right: User Management & Account Inspector */}
-        <Card className={`flex flex-col ${!detail ? "hidden lg:flex" : "flex"}`} title="User Management Details">
+        <Card className={`flex min-h-0 flex-col overflow-hidden ${!detail ? "hidden lg:flex" : "flex"}`} title="User Management Details">
           {!detail ? (
             <p className="p-5 text-xs text-muted">Select a chat to inspect the user’s profile, registered date, balance, and outcome settings.</p>
           ) : (
