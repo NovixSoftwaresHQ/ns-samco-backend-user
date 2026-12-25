@@ -10,10 +10,12 @@ import { useToast } from "@/components/providers/ToastProvider";
 import { Pnl } from "@/components/ui/Change";
 import { Card, Empty, Spinner } from "@/components/ui/Empty";
 import { api, errorMessage } from "@/lib/api";
-import { fmtDate, fmtDateTime, fmtMoney, fmtTime } from "@/lib/format";
-import type { BankAccount, Funds, SupportMessage, SupportThread, User } from "@/lib/types";
+import { fmt, fmtDate, fmtDateTime, fmtMoney, fmtTime } from "@/lib/format";
+import type { BankAccount, Funds, SupportMessage, SupportThread, User, WithdrawRequest } from "@/lib/types";
 
 interface ThreadSummary extends SupportThread {
+  pendingWithdrawCount?: number;
+  latestWithdraw?: WithdrawRequest | null;
   user: User & {
     cashBalance: string | null;
     realizedPnl: string | null;
@@ -25,6 +27,7 @@ interface ThreadSummary extends SupportThread {
 interface ThreadDetail {
   thread: SupportThread | null;
   messages: SupportMessage[];
+  withdrawRequests?: WithdrawRequest[];
   user: User & { ordersCount: number; tradesCount: number; openPositions: number };
   funds: Funds;
   bankAccount?: BankAccount | null;
@@ -47,6 +50,8 @@ function AdminLiveChatsInner() {
 
   const [coinModal, setCoinModal] = useState<{ outcome: "WIN" | "LOSS" } | null>(null);
   const [coinAmount, setCoinAmount] = useState("1000");
+  const [busyWithdrawId, setBusyWithdrawId] = useState<string | null>(null);
+  const [rejectWithdrawTarget, setRejectWithdrawTarget] = useState<WithdrawRequest | null>(null);
 
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -100,7 +105,7 @@ function AdminLiveChatsInner() {
   }, [live.syncEpoch, selectedUserId, loadThreads, loadDetail]);
 
   useEffect(() => {
-    return live.on("admin.chat", (payload: { thread?: SupportThread; message?: SupportMessage }) => {
+    const offChat = live.on("admin.chat", (payload: { thread?: SupportThread; message?: SupportMessage }) => {
       void loadThreads();
       const incoming = payload?.message;
       const incomingThread = payload?.thread;
@@ -115,7 +120,33 @@ function AdminLiveChatsInner() {
         }
       }
     });
-  }, [live, selectedUserId, loadThreads]);
+    const offWithdraw = live.on(
+      "admin.withdraw",
+      (payload: { withdrawRequest?: WithdrawRequest; user?: { displayName: string; clientCode: string } }) => {
+        void loadThreads();
+        const incoming = payload?.withdrawRequest;
+        if (incoming && selectedUserId && incoming.userId === selectedUserId) {
+          setDetail((d) => {
+            if (!d) return d;
+            const existing = d.withdrawRequests ?? [];
+            const next = [incoming, ...existing.filter((x) => x.id !== incoming.id)];
+            return { ...d, withdrawRequests: next };
+          });
+        }
+        if (incoming?.status === "PENDING" && payload?.user) {
+          toast({
+            tone: "info",
+            title: `Withdrawal Request · ₹${fmt(incoming.amount, 2)}`,
+            body: `${payload.user.displayName} (${payload.user.clientCode}) · ${incoming.bankName}`,
+          });
+        }
+      },
+    );
+    return () => {
+      offChat();
+      offWithdraw();
+    };
+  }, [live, selectedUserId, loadThreads, toast]);
 
   useEffect(() => {
     if (listRef.current) {
@@ -257,12 +288,25 @@ function AdminLiveChatsInner() {
                           </span>
                         </div>
                         <div className="mt-1 flex items-center justify-between gap-2">
-                          <p className="truncate text-xs text-muted">{t.lastMessagePreview ?? "—"}</p>
-                          {t.unreadByAdmin > 0 && (
-                            <span className="num shrink-0 rounded-full bg-sell px-1.5 py-0.5 text-[10px] font-bold text-white">
-                              {t.unreadByAdmin}
+                          {(t.pendingWithdrawCount ?? 0) > 0 && t.latestWithdraw ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-up/15 px-2 py-0.5 text-[10px] font-bold text-up">
+                              WITHDRAW ₹{fmt(t.latestWithdraw.amount, 0)}
                             </span>
+                          ) : (
+                            <p className="truncate text-xs text-muted">{t.lastMessagePreview ?? "Verified account"}</p>
                           )}
+                          <span className="flex items-center gap-1">
+                            {(t.pendingWithdrawCount ?? 0) > 0 && (
+                              <span className="num shrink-0 rounded-full bg-up px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                W:{t.pendingWithdrawCount}
+                              </span>
+                            )}
+                            {t.unreadByAdmin > 0 && (
+                              <span className="num shrink-0 rounded-full bg-sell px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                {t.unreadByAdmin}
+                              </span>
+                            )}
+                          </span>
                         </div>
                       </div>
                     </button>
@@ -319,6 +363,115 @@ function AdminLiveChatsInner() {
                   </Link>
                 </div>
               </div>
+
+              {(detail.withdrawRequests?.length ?? 0) > 0 && (
+                <div className="space-y-2 border-b border-line bg-panel-2/60 p-3.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold tracking-wide text-muted uppercase">
+                      Server-Verified Withdrawal Requests ({detail.withdrawRequests!.length})
+                    </span>
+                    <span className="text-[10px] text-muted">Cannot be sent or faked from chat</span>
+                  </div>
+                  <div className="space-y-2">
+                    {detail.withdrawRequests!.map((w) => (
+                      <div
+                        key={w.id}
+                        className={`rounded-2xl border p-3 ${
+                          w.status === "PENDING"
+                            ? "border-up/45 bg-up/10"
+                            : w.status === "PROCESSED"
+                              ? "border-line bg-panel"
+                              : "border-sell/35 bg-sell-soft/40"
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-full bg-cta-buy px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-white uppercase">
+                              Verified Withdrawal
+                            </span>
+                            <span className="num text-[16px] font-bold text-text">₹{fmt(w.amount, 2)}</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="num text-[11px] text-muted">{fmtDateTime(w.createdAt)}</span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                w.status === "PROCESSED"
+                                  ? "bg-buy-soft text-up"
+                                  : w.status === "REJECTED"
+                                    ? "bg-sell-soft text-down"
+                                    : "bg-up/20 text-up"
+                              }`}
+                            >
+                              {w.status === "PROCESSED" ? "DEDUCTED & PAID" : w.status}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+                          <div>
+                            <span className="text-muted">Bank:</span>{" "}
+                            <span className="font-semibold text-text">{w.bankName}</span>
+                          </div>
+                          <div>
+                            <span className="text-muted">Holder:</span>{" "}
+                            <span className="font-semibold text-text">{w.accountHolderName}</span>
+                          </div>
+                          <div>
+                            <span className="text-muted">A/C:</span>{" "}
+                            <span className="num font-semibold text-text">{w.accountNumber}</span>
+                          </div>
+                          <div>
+                            <span className="text-muted">IFSC:</span>{" "}
+                            <span className="num font-semibold text-text">{w.ifscCode}</span>
+                          </div>
+                        </div>
+
+                        {w.status === "PENDING" ? (
+                          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busyWithdrawId === w.id}
+                              onClick={async () => {
+                                setBusyWithdrawId(w.id);
+                                try {
+                                  const res = await api<{ withdrawRequest: WithdrawRequest; cashBalance: string }>(
+                                    `/admin/withdraw-requests/${w.id}/process`,
+                                    { method: "POST", body: {} },
+                                  );
+                                  toast({
+                                    tone: "success",
+                                    title: `Deducted ₹${fmt(w.amount, 2)}`,
+                                    body: `${detail.user.displayName} wallet balance is now ₹${fmt(res.cashBalance, 2)}.`,
+                                  });
+                                  await loadDetail(detail.user.id);
+                                  void loadThreads();
+                                } catch (err) {
+                                  toast({ tone: "error", title: "Deduction failed", body: errorMessage(err) });
+                                } finally {
+                                  setBusyWithdrawId(null);
+                                }
+                              }}
+                              className="rounded-full bg-up px-4 py-1.5 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-50"
+                            >
+                              {busyWithdrawId === w.id ? "Deducting…" : `Deduct ₹${fmt(w.amount, 2)} & Approve`}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busyWithdrawId === w.id}
+                              onClick={() => setRejectWithdrawTarget(w)}
+                              className="rounded-full border border-sell/40 px-3.5 py-1.5 text-xs font-semibold text-sell transition hover:bg-sell-soft disabled:opacity-50"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : w.note ? (
+                          <p className="mt-1.5 text-[11px] text-muted">Note: {w.note}</p>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div ref={listRef} className="scroll-thin flex-1 space-y-3 overflow-y-auto bg-bg/50 p-4">
                 {detail.messages.length === 0 ? (
@@ -518,6 +671,25 @@ function AdminLiveChatsInner() {
           )}
         </Card>
       </div>
+
+      {rejectWithdrawTarget && detail && (
+        <ReasonDialog
+          title={`Decline withdrawal ₹${fmt(rejectWithdrawTarget.amount, 2)} for ${detail.user.displayName}`}
+          description={`${rejectWithdrawTarget.bankName} · A/C ${rejectWithdrawTarget.accountNumber} (${rejectWithdrawTarget.ifscCode})`}
+          confirmLabel="Decline Withdrawal"
+          tone="danger"
+          onClose={() => setRejectWithdrawTarget(null)}
+          onConfirm={async (reason) => {
+            await api(`/admin/withdraw-requests/${rejectWithdrawTarget.id}/reject`, {
+              method: "POST",
+              body: { reason },
+            });
+            toast({ tone: "info", title: "Withdrawal declined" });
+            await loadDetail(detail.user.id);
+            void loadThreads();
+          }}
+        />
+      )}
 
       {coinModal && detail && (
         <ReasonDialog

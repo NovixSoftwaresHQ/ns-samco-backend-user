@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/AdminShell";
 import { LiveTimedTradesCard } from "@/components/admin/LiveTimedTradesCard";
+import { WithdrawRequestsCard } from "@/components/admin/WithdrawRequestsCard";
 import { ReasonDialog } from "@/components/admin/ReasonDialog";
 import { formatCountdown, isTimedExpiredWaiting, useNowTick } from "@/components/terminal/TimerTradePanel";
 import { useToast } from "@/components/providers/ToastProvider";
@@ -13,11 +14,12 @@ import { Card, Empty, Spinner, Tabs } from "@/components/ui/Empty";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { api, errorMessage } from "@/lib/api";
 import { fmt, fmtDateTime, fmtMoney, ORDER_TYPE_LABEL, PRODUCT_LABEL } from "@/lib/format";
-import type { BankAccount, Funds, FundTxn, Holding, Order, Position, TimedTrade, Trade, TradeOutcomeMode, User } from "@/lib/types";
+import type { BankAccount, Funds, FundTxn, Holding, Order, Position, TimedTrade, Trade, TradeOutcomeMode, User, WithdrawRequest } from "@/lib/types";
 
 interface Detail {
   user: User;
   bankAccount: BankAccount | null;
+  withdrawRequests?: WithdrawRequest[];
   funds: Funds;
   positions: Position[];
   holdings: Holding[];
@@ -238,6 +240,8 @@ export default function AdminUserDetailPage() {
           </div>
         )}
       </Card>
+
+      <WithdrawRequestsCard userId={user.id} onProcessed={() => void load()} />
 
       {/* Backend Trade Outcome Control */}
       <Card

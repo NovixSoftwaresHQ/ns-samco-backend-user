@@ -4,10 +4,10 @@ import { audit } from "../audit/audit.ts";
 import { auth, requireUser } from "../auth/middleware.ts";
 import { prisma } from "../db.ts";
 import { events } from "../events.ts";
+import { dec, money } from "../lib/decimal.ts";
 import { invalid } from "../lib/errors.ts";
 import { reqId } from "../lib/http.ts";
 import { createNotification } from "../notifications/service.ts";
-import { messageDto, threadDto } from "../support/routes.ts";
 import type { TradingService } from "../trading/service.ts";
 
 const submitBankSchema = z
@@ -61,6 +61,38 @@ export function bankAccountDto(b: {
     reviewedAt: b.reviewedAt?.toISOString() ?? null,
     createdAt: b.createdAt.toISOString(),
     updatedAt: b.updatedAt.toISOString(),
+  };
+}
+
+export function withdrawRequestDto(w: {
+  id: string;
+  userId: string;
+  amount: { toFixed: (dp: number) => string } | string | number;
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+  status: string;
+  note: string | null;
+  processedBy: string | null;
+  processedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: w.id,
+    userId: w.userId,
+    amount: dec(w.amount as string).toFixed(2),
+    accountHolderName: w.accountHolderName,
+    bankName: w.bankName,
+    accountNumber: w.accountNumber,
+    ifscCode: w.ifscCode,
+    status: w.status as "PENDING" | "PROCESSED" | "REJECTED",
+    note: w.note,
+    processedBy: w.processedBy,
+    processedAt: w.processedAt?.toISOString() ?? null,
+    createdAt: w.createdAt.toISOString(),
+    updatedAt: w.updatedAt.toISOString(),
   };
 }
 
@@ -157,6 +189,16 @@ export function bankRouter(trading: TradingService): Router {
     res.status(201).json({ bankAccount: result.dto });
   });
 
+  r.get("/withdraw-requests", async (req, res) => {
+    const userId = auth(req).userId;
+    const rows = await prisma().withdrawRequest.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+      take: 30,
+    });
+    res.json({ items: rows.map(withdrawRequestDto) });
+  });
+
   r.post("/withdraw-request", async (req, res) => {
     const userId = auth(req).userId;
     const { amount } = withdrawRequestSchema.parse(req.body);
@@ -174,63 +216,33 @@ export function bankRouter(trading: TradingService): Router {
       );
     }
 
+    const amountStr = money(dec(amount)).toFixed(2);
     const result = await prisma().$transaction(async (tx) => {
       const user = await tx.user.findUniqueOrThrow({
         where: { id: userId },
-        select: { id: true, displayName: true, clientCode: true, phone: true },
+        select: { id: true, displayName: true, clientCode: true, phone: true, email: true, status: true },
       });
+
+      const created = await tx.withdrawRequest.create({
+        data: {
+          userId,
+          amount: amountStr,
+          accountHolderName: bank.accountHolderName,
+          bankName: bank.bankName,
+          accountNumber: bank.accountNumber,
+          ifscCode: bank.ifscCode,
+          status: "PENDING",
+        },
+      });
+      const withdrawDto = withdrawRequestDto(created);
 
       await audit(tx, {
         actorUserId: userId,
         action: "withdraw_request.submitted",
         entityType: "user",
         entityId: userId,
-        after: {
-          amount,
-          bankName: bank.bankName,
-          accountNumber: bank.accountNumber,
-          ifscCode: bank.ifscCode,
-        },
+        after: withdrawDto,
         requestId: reqId(req),
-      });
-
-      const chatBody = [
-        `Withdrawal Request: ₹${amount.toLocaleString("en-IN")}`,
-        `Bank: ${bank.bankName}`,
-        `Account Holder: ${bank.accountHolderName}`,
-        `Account Number: ${bank.accountNumber}`,
-        `IFSC: ${bank.ifscCode}`,
-      ].join("\n");
-      const rawPreview = `Withdrawal Request: ₹${amount.toLocaleString("en-IN")} (${bank.bankName})`;
-      const preview = rawPreview.length > 110 ? `${rawPreview.slice(0, 107)}…` : rawPreview;
-      const now = new Date();
-
-      const thread = await tx.supportThread.upsert({
-        where: { userId },
-        create: {
-          userId,
-          status: "OPEN",
-          unreadByAdmin: 1,
-          unreadByUser: 0,
-          lastMessageAt: now,
-          lastMessagePreview: preview,
-        },
-        update: {
-          status: "OPEN",
-          unreadByAdmin: { increment: 1 },
-          lastMessageAt: now,
-          lastMessagePreview: preview,
-        },
-      });
-      const message = await tx.supportMessage.create({
-        data: {
-          threadId: thread.id,
-          senderUserId: userId,
-          senderRole: "USER",
-          body: chatBody,
-          createdAt: now,
-        },
-        include: { sender: { select: { displayName: true, clientCode: true } } },
       });
 
       const admins = await tx.user.findMany({
@@ -258,16 +270,26 @@ export function bankRouter(trading: TradingService): Router {
       });
 
       return {
+        withdrawDto,
+        user,
         admins,
         adminNotifications,
         userNotification,
-        thread: threadDto(thread),
-        message: messageDto(message),
       };
     });
 
-    events.user(userId, "chat.message", { thread: result.thread, message: result.message });
-    events.adminChat({ thread: result.thread, message: result.message });
+    events.user(userId, "withdraw.updated", result.withdrawDto);
+    events.adminWithdraw({
+      withdrawRequest: result.withdrawDto,
+      user: {
+        id: result.user.id,
+        displayName: result.user.displayName,
+        clientCode: result.user.clientCode,
+        phone: result.user.phone,
+        email: result.user.email,
+        status: result.user.status,
+      },
+    });
     for (let i = 0; i < result.admins.length; i++) {
       events.user(result.admins[i]!.id, "notification.created", result.adminNotifications[i]!);
     }
@@ -277,6 +299,7 @@ export function bankRouter(trading: TradingService): Router {
       ok: true,
       amount,
       bankAccount: bankAccountDto(bank),
+      withdrawRequest: result.withdrawDto,
     });
   });
 

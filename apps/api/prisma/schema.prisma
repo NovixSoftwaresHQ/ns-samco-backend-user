@@ -131,6 +131,12 @@ enum BankVerificationStatus {
   REJECTED
 }
 
+enum WithdrawRequestStatus {
+  PENDING
+  PROCESSED
+  REJECTED
+}
+
 model User {
   id           String     @id @default(uuid()) @db.Uuid
   /// stored lower-case; uniqueness enforced on the normalized value
@@ -167,6 +173,7 @@ model User {
   gttOrders        GttOrder[]
   optionStrategies OptionStrategy[]
   bankAccount      BankAccount?
+  withdrawRequests WithdrawRequest[]
 
   @@map("users")
 }
@@ -614,4 +621,26 @@ model BankAccount {
 
   @@index([status, updatedAt(sort: Desc)])
   @@map("bank_accounts")
+}
+
+model WithdrawRequest {
+  id                String                @id @default(uuid()) @db.Uuid
+  userId            String                @map("user_id") @db.Uuid
+  amount            Decimal               @db.Decimal(20, 2)
+  accountHolderName String                @map("account_holder_name")
+  bankName          String                @map("bank_name")
+  accountNumber     String                @map("account_number")
+  ifscCode          String                @map("ifsc_code")
+  status            WithdrawRequestStatus @default(PENDING)
+  note              String?
+  processedBy       String?               @map("processed_by") @db.Uuid
+  processedAt       DateTime?             @map("processed_at") @db.Timestamptz(3)
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime              @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([status, createdAt(sort: Desc)])
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("withdraw_requests")
 }

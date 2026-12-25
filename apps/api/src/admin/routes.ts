@@ -1,14 +1,15 @@
 import { Router } from "express";
-import { bankAccountDto } from "../bank/routes.ts";
+import { bankAccountDto, withdrawRequestDto } from "../bank/routes.ts";
 import { z } from "zod";
 import { auth, requireAdmin } from "../auth/middleware.ts";
 import { invalidateUserSessionCache, revokeAllSessions } from "../auth/sessions.ts";
 import { userDto } from "../auth/accounts.ts";
 import { audit } from "../audit/audit.ts";
-import { prisma } from "../db.ts";
+import { lockUser, prisma, withTx } from "../db.ts";
 import { events } from "../events.ts";
-import { dec, s } from "../lib/decimal.ts";
-import { AppError, notFound } from "../lib/errors.ts";
+import { dec, s, ZERO } from "../lib/decimal.ts";
+import { AppError, invalid, notFound } from "../lib/errors.ts";
+import { computeFunds, marginBps } from "../trading/math.ts";
 import { decodeCursor, encodeCursor, limitSchema, reqId } from "../lib/http.ts";
 import { istDayStart } from "../lib/time.ts";
 import { instrumentDto, type MarketEngine } from "../market/engine.ts";
@@ -174,7 +175,7 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     const id = z.uuid().parse(req.params.id);
     const user = await prisma().user.findFirst({ where: { id, role: "USER" } });
     if (!user) throw notFound("User");
-    const [funds, positions, holdings, orders, trades, timedTrades, ledger, sessions, auditTrail, bankAccount] = await Promise.all([
+    const [funds, positions, holdings, orders, trades, timedTrades, ledger, sessions, auditTrail, bankAccount, withdrawRequests] = await Promise.all([
       trading.getFunds(id),
       trading.listPositions(id),
       trading.listHoldings(id),
@@ -185,10 +186,12 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
       prisma().authSession.findMany({ where: { userId: id, revokedAt: null, expiresAt: { gt: new Date() } }, orderBy: { lastSeenAt: "desc" }, take: 10 }),
       prisma().auditEvent.findMany({ where: { entityId: id }, orderBy: { createdAt: "desc" }, take: 30, include: { actor: { select: { displayName: true } } } }),
       prisma().bankAccount.findUnique({ where: { userId: id } }),
+      prisma().withdrawRequest.findMany({ where: { userId: id }, orderBy: { createdAt: "desc" }, take: 30 }),
     ]);
     res.json({
       user: userDto(user),
       bankAccount: bankAccount ? bankAccountDto(bankAccount) : null,
+      withdrawRequests: withdrawRequests.map(withdrawRequestDto),
       funds,
       positions,
       holdings,
@@ -653,7 +656,7 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
         ],
       };
     }
-    const [threads, unreadAgg] = await Promise.all([
+    const [threads, unreadAgg, allWithdraws] = await Promise.all([
       prisma().supportThread.findMany({
         where,
         orderBy: [{ unreadByAdmin: "desc" }, { lastMessageAt: "desc" }],
@@ -668,10 +671,59 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
         },
       }),
       prisma().supportThread.aggregate({ _sum: { unreadByAdmin: true } }),
+      prisma().withdrawRequest.findMany({
+        where: q
+          ? {
+              user: {
+                OR: [
+                  { email: { contains: q.toLowerCase() } },
+                  { displayName: { contains: q, mode: "insensitive" } },
+                  { clientCode: { contains: q.toUpperCase() } },
+                ],
+              },
+            }
+          : undefined,
+        orderBy: { createdAt: "desc" },
+        take: 200,
+        include: {
+          user: {
+            include: {
+              account: true,
+              _count: { select: { orders: true, trades: true } },
+            },
+          },
+        },
+      }),
     ]);
-    res.json({
-      items: threads.map((t) => ({
+
+    const withdrawByUser = new Map<
+      string,
+      {
+        pendingCount: number;
+        latest: ReturnType<typeof withdrawRequestDto>;
+        user: (typeof allWithdraws)[number]["user"];
+      }
+    >();
+    for (const w of allWithdraws) {
+      const curr = withdrawByUser.get(w.userId);
+      if (!curr) {
+        withdrawByUser.set(w.userId, {
+          pendingCount: w.status === "PENDING" ? 1 : 0,
+          latest: withdrawRequestDto(w),
+          user: w.user,
+        });
+      } else if (w.status === "PENDING") {
+        curr.pendingCount += 1;
+      }
+    }
+
+    const mapped = threads.map((t) => {
+      const wInfo = withdrawByUser.get(t.userId);
+      withdrawByUser.delete(t.userId);
+      return {
         ...threadDto(t),
+        pendingWithdrawCount: wInfo?.pendingCount ?? 0,
+        latestWithdraw: wInfo?.latest ?? null,
         user: {
           ...userDto(t.user),
           cashBalance: t.user.account ? s(t.user.account.cashBalance, 2) : null,
@@ -679,7 +731,47 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
           ordersCount: t.user._count.orders,
           tradesCount: t.user._count.trades,
         },
-      })),
+      };
+    });
+
+    if (!status || status === "OPEN") {
+      for (const [uid, wInfo] of withdrawByUser.entries()) {
+        mapped.push({
+          id: `withdraw-thread-${uid}`,
+          userId: uid,
+          status: "OPEN",
+          unreadByAdmin: 0,
+          unreadByUser: 0,
+          lastMessageAt: wInfo.latest.createdAt,
+          lastMessagePreview: null,
+          createdAt: wInfo.latest.createdAt,
+          updatedAt: wInfo.latest.updatedAt,
+          pendingWithdrawCount: wInfo.pendingCount,
+          latestWithdraw: wInfo.latest,
+          user: {
+            ...userDto(wInfo.user),
+            cashBalance: wInfo.user.account ? s(wInfo.user.account.cashBalance, 2) : null,
+            realizedPnl: wInfo.user.account
+              ? dec(wInfo.user.account.cashBalance).minus(dec(wInfo.user.account.openingBalance)).toFixed(2)
+              : null,
+            ordersCount: wInfo.user._count.orders,
+            tradesCount: wInfo.user._count.trades,
+          },
+        });
+      }
+    }
+
+    mapped.sort((a, b) => {
+      const aPri = a.pendingWithdrawCount > 0 || a.unreadByAdmin > 0 ? 1 : 0;
+      const bPri = b.pendingWithdrawCount > 0 || b.unreadByAdmin > 0 ? 1 : 0;
+      if (aPri !== bPri) return bPri - aPri;
+      const aTs = Math.max(Date.parse(a.lastMessageAt), a.latestWithdraw ? Date.parse(a.latestWithdraw.createdAt) : 0);
+      const bTs = Math.max(Date.parse(b.lastMessageAt), b.latestWithdraw ? Date.parse(b.latestWithdraw.createdAt) : 0);
+      return bTs - aTs;
+    });
+
+    res.json({
+      items: mapped,
       totalUnread: unreadAgg._sum.unreadByAdmin ?? 0,
     });
   });
@@ -691,11 +783,12 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
       include: { _count: { select: { orders: true, trades: true } } },
     });
     if (!user) throw notFound("User");
-    const [thread, funds, openPositions, bankAccount] = await Promise.all([
+    const [thread, funds, openPositions, bankAccount, withdrawRequests] = await Promise.all([
       prisma().supportThread.findUnique({ where: { userId } }),
       trading.getFunds(userId),
       prisma().position.count({ where: { userId, netQuantity: { not: 0 } } }),
       prisma().bankAccount.findUnique({ where: { userId } }),
+      prisma().withdrawRequest.findMany({ where: { userId }, orderBy: { createdAt: "desc" }, take: 50 }),
     ]);
     const messages = thread
       ? await prisma().supportMessage.findMany({
@@ -708,6 +801,7 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     res.json({
       thread: thread ? threadDto(thread) : null,
       messages: messages.map(messageDto),
+      withdrawRequests: withdrawRequests.map(withdrawRequestDto),
       user: {
         ...userDto(user),
         ordersCount: user._count.orders,
@@ -925,6 +1019,201 @@ export function adminRouter(deps: { engine: MarketEngine; trading: TradingServic
     events.user(userId, "notification.created", result.userNotification);
     events.adminBank({ bankAccount: result.dto, user: result.user });
     res.json({ bankAccount: result.dto });
+  });
+
+  r.get("/withdraw-requests", async (req, res) => {
+    const status = z.enum(["PENDING", "PROCESSED", "REJECTED"]).optional().parse(req.query.status || undefined);
+    const rows = await prisma().withdrawRequest.findMany({
+      where: status ? { status } : undefined,
+      orderBy: [{ createdAt: "desc" }],
+      take: 100,
+      include: {
+        user: { select: { id: true, displayName: true, clientCode: true, phone: true, email: true, status: true } },
+      },
+    });
+    res.json({
+      items: rows.map((w) => ({
+        ...withdrawRequestDto(w),
+        user: w.user,
+      })),
+    });
+  });
+
+  /** Approves a verified withdrawal request and automatically deducts the exact amount from the user's wallet. */
+  r.post("/withdraw-requests/:id/process", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const adminId = auth(req).userId;
+    const body = z
+      .object({ note: z.string().trim().max(200).optional() })
+      .strict()
+      .parse(req.body ?? {});
+
+    const peek = await prisma().withdrawRequest.findUnique({ where: { id }, select: { userId: true } });
+    if (!peek) throw notFound("Withdrawal request");
+
+    const result = await withTx(async (tx) => {
+      await lockUser(tx, peek.userId);
+      const row = await tx.withdrawRequest.findUnique({ where: { id } });
+      if (!row) throw notFound("Withdrawal request");
+      if (row.status !== "PENDING") {
+        throw new AppError(409, "CONFLICT", `Withdrawal request is already ${row.status.toLowerCase()}`);
+      }
+
+      const [user, account, positions, pendingOrders, activeTimed, openStrategies] = await Promise.all([
+        tx.user.findUniqueOrThrow({
+          where: { id: row.userId },
+          select: { id: true, displayName: true, clientCode: true, phone: true, email: true, status: true },
+        }),
+        tx.account.findUnique({ where: { userId: row.userId } }),
+        tx.position.findMany({ where: { userId: row.userId, netQuantity: { not: 0 } } }),
+        tx.order.findMany({ where: { userId: row.userId, status: { in: ["OPEN", "TRIGGER_PENDING"] } } }),
+        tx.timedTrade.aggregate({ where: { userId: row.userId, status: "ACTIVE" }, _sum: { stake: true } }),
+        tx.optionStrategy.aggregate({ where: { userId: row.userId, status: "OPEN" }, _sum: { marginRequired: true } }),
+      ]);
+      if (!account) throw notFound("Account");
+
+      const blockedOrders = pendingOrders.reduce((acc, o) => acc.plus(dec(o.blockedMargin)), ZERO);
+      const blockedTimed = dec(activeTimed._sum.stake ?? 0).plus(dec(openStrategies._sum.marginRequired ?? 0));
+      const funds = computeFunds({
+        cashBalance: account.cashBalance,
+        openingBalance: account.openingBalance,
+        pendingOrderMargin: blockedOrders.plus(blockedTimed),
+        positions: positions.map((p) => {
+          const pInst = engine.getInstrument(p.instrumentId);
+          return {
+            netQuantity: p.netQuantity,
+            averagePrice: p.averagePrice,
+            multiplier: pInst?.multiplier ?? 1,
+            bps: pInst ? marginBps(p.product, pInst) : 10000,
+            ltp: engine.getQuote(p.instrumentId)?.ltp ?? null,
+          };
+        }),
+      });
+
+      const amt = dec(row.amount);
+      if (funds.availableMargin.lt(amt) || dec(account.cashBalance).lt(amt)) {
+        throw invalid(
+          `Insufficient wallet balance to deduct ₹${amt.toFixed(2)} (available ₹${funds.availableMargin.toFixed(2)}).`,
+        );
+      }
+
+      const balanceAfter = dec(account.cashBalance).minus(amt);
+      await tx.fundTransaction.create({
+        data: {
+          userId: row.userId,
+          kind: "ADJUSTMENT",
+          amount: amt.negated().toFixed(2),
+          balanceAfter: balanceAfter.toFixed(2),
+          note: `Withdrawal processed · ${row.bankName} (••••${row.accountNumber.slice(-4)})`,
+        },
+      });
+      await tx.account.update({
+        where: { userId: row.userId },
+        data: { cashBalance: balanceAfter.toFixed(2), version: { increment: 1 } },
+      });
+
+      const now = new Date();
+      const updated = await tx.withdrawRequest.update({
+        where: { id: row.id },
+        data: {
+          status: "PROCESSED",
+          processedBy: adminId,
+          processedAt: now,
+          note: body.note ?? null,
+        },
+      });
+      const dto = withdrawRequestDto(updated);
+
+      await audit(tx, {
+        actorUserId: adminId,
+        action: "withdraw_request.processed",
+        entityType: "user",
+        entityId: row.userId,
+        before: withdrawRequestDto(row),
+        after: { ...dto, cashBalanceAfter: balanceAfter.toFixed(2) },
+        reason: body.note ?? `Deducted ₹${amt.toFixed(2)} for withdrawal`,
+        requestId: reqId(req),
+      });
+
+      const userNotification = await createNotification(tx, {
+        userId: row.userId,
+        kind: "WITHDRAW_PROCESSED",
+        title: `Withdrawal ₹${Number(amt.toFixed(2)).toLocaleString("en-IN")} processed`,
+        body: `₹${amt.toFixed(2)} deducted from your wallet for ${row.bankName} (••••${row.accountNumber.slice(-4)}).`,
+        linkPath: "/funds",
+      });
+
+      return { dto, user, userNotification, cashBalance: balanceAfter.toFixed(2) };
+    });
+
+    events.user(peek.userId, "funds.changed", {});
+    events.user(peek.userId, "withdraw.updated", result.dto);
+    events.user(peek.userId, "notification.created", result.userNotification);
+    events.adminWithdraw({ withdrawRequest: result.dto, user: result.user });
+    res.json({ withdrawRequest: result.dto, cashBalance: result.cashBalance });
+  });
+
+  r.post("/withdraw-requests/:id/reject", async (req, res) => {
+    const id = z.uuid().parse(req.params.id);
+    const adminId = auth(req).userId;
+    const { reason } = z
+      .object({ reason: z.string().trim().min(2, "Provide a reason").max(200) })
+      .strict()
+      .parse(req.body);
+
+    const peek = await prisma().withdrawRequest.findUnique({ where: { id }, select: { userId: true } });
+    if (!peek) throw notFound("Withdrawal request");
+
+    const result = await withTx(async (tx) => {
+      await lockUser(tx, peek.userId);
+      const row = await tx.withdrawRequest.findUnique({ where: { id } });
+      if (!row) throw notFound("Withdrawal request");
+      if (row.status !== "PENDING") {
+        throw new AppError(409, "CONFLICT", `Withdrawal request is already ${row.status.toLowerCase()}`);
+      }
+
+      const user = await tx.user.findUniqueOrThrow({
+        where: { id: row.userId },
+        select: { id: true, displayName: true, clientCode: true, phone: true, email: true, status: true },
+      });
+
+      const updated = await tx.withdrawRequest.update({
+        where: { id: row.id },
+        data: {
+          status: "REJECTED",
+          processedBy: adminId,
+          processedAt: new Date(),
+          note: reason,
+        },
+      });
+      const dto = withdrawRequestDto(updated);
+
+      await audit(tx, {
+        actorUserId: adminId,
+        action: "withdraw_request.rejected",
+        entityType: "user",
+        entityId: row.userId,
+        before: withdrawRequestDto(row),
+        after: dto,
+        reason,
+        requestId: reqId(req),
+      });
+
+      const userNotification = await createNotification(tx, {
+        userId: row.userId,
+        kind: "WITHDRAW_REJECTED",
+        title: `Withdrawal ₹${Number(row.amount).toLocaleString("en-IN")} declined`,
+        body: reason,
+        linkPath: "/funds",
+      });
+
+      return { dto, user, userNotification };
+    });
+
+    events.user(peek.userId, "withdraw.updated", result.dto);
+    events.user(peek.userId, "notification.created", result.userNotification);
+    events.adminWithdraw({ withdrawRequest: result.dto, user: result.user });
+    res.json({ withdrawRequest: result.dto });
   });
 
   r.get("/health", async (_req, res) => {

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/admin/AdminShell";
 import { BankVerificationsCard } from "@/components/admin/BankVerificationsCard";
 import { LiveTimedTradesCard } from "@/components/admin/LiveTimedTradesCard";
+import { WithdrawRequestsCard } from "@/components/admin/WithdrawRequestsCard";
 import { PhoneOtpFeed } from "@/components/admin/PhoneOtpFeed";
 import { useLive } from "@/components/providers/LiveProvider";
 import { Card, Spinner } from "@/components/ui/Empty";
@@ -66,6 +67,7 @@ export default function AdminOverviewPage() {
       </div>
 
       <LiveTimedTradesCard />
+      <WithdrawRequestsCard />
       <BankVerificationsCard />
       <PhoneOtpFeed />
 

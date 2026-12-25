@@ -1,5 +1,5 @@
 import { api } from "./api";
-import type { BankAccount, Funds, Holding, Instrument, Notification, Order, Platform, Position, Quote, TimedTrade, Watchlist } from "./types";
+import type { BankAccount, Funds, Holding, Instrument, Notification, Order, Platform, Position, Quote, TimedTrade, Watchlist, WithdrawRequest } from "./types";
 
 export interface TerminalBootstrap {
   market: {
@@ -18,6 +18,7 @@ export interface TerminalBootstrap {
     unread: number;
     unreadChat: number;
     bankAccount: BankAccount | null;
+    withdrawRequests: WithdrawRequest[];
   };
 }
 

@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorMessage } from "@/lib/api";
 import { fmtMoney, fmtTime } from "@/lib/format";
-import type { BankAccount, SupportMessage, SupportThread } from "@/lib/types";
+import type { BankAccount, SupportMessage, SupportThread, WithdrawRequest } from "@/lib/types";
 import { useAccount } from "../providers/AccountProvider";
 import { useLive } from "../providers/LiveProvider";
 import { useSession } from "../providers/SessionProvider";
@@ -116,7 +116,7 @@ function SupportChatDialog({
   const load = useCallback(async () => {
     try {
       if (mode === "withdraw") {
-        await account.refresh(["bank", "funds"]);
+        await account.refresh(["bank", "funds", "withdraws"]);
         return;
       }
       const r = await api<{ thread: SupportThread | null; messages: SupportMessage[] }>("/support/thread");
@@ -229,7 +229,16 @@ function SupportChatDialog({
     }
     setRequestingWithdraw(true);
     try {
-      await api("/withdraw-request", { method: "POST", body: { amount: num } });
+      const res = await api<{ withdrawRequest?: WithdrawRequest }>("/withdraw-request", {
+        method: "POST",
+        body: { amount: num },
+      });
+      if (res.withdrawRequest) {
+        account.setWithdrawRequests([
+          res.withdrawRequest,
+          ...account.withdrawRequests.filter((x) => x.id !== res.withdrawRequest!.id),
+        ]);
+      }
       setWithdrawAmount("");
       setWithdrawSuccess(`Withdrawal request for ₹${num.toLocaleString("en-IN")} submitted.`);
       toast({
@@ -430,6 +439,38 @@ function SupportChatDialog({
                     {requestingWithdraw ? "Submitting…" : "Request Withdrawal"}
                   </button>
                 </form>
+
+                {account.withdrawRequests.length > 0 && (
+                  <div className="rounded-[18px] border border-line bg-panel p-4">
+                    <p className="mb-2.5 text-[12px] font-semibold text-text">Withdrawal Requests</p>
+                    <ul className="space-y-2">
+                      {account.withdrawRequests.slice(0, 5).map((w) => (
+                        <li
+                          key={w.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-line bg-panel-2 px-3 py-2 text-[12px]"
+                        >
+                          <div>
+                            <p className="num font-bold text-text">₹{Number(w.amount).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                            <p className="text-[11px] text-muted">
+                              {w.bankName} · {fmtTime(w.createdAt)}
+                            </p>
+                          </div>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                              w.status === "PROCESSED"
+                                ? "bg-up/15 text-up"
+                                : w.status === "REJECTED"
+                                  ? "bg-sell-soft text-sell"
+                                  : "bg-sky-soft text-brand-2"
+                            }`}
+                          >
+                            {w.status === "PROCESSED" ? "Paid" : w.status === "REJECTED" ? "Declined" : "Pending"}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             ) : bankAccount?.status === "PENDING" && !editingBank ? (
               <div className="space-y-4">
@@ -581,7 +622,7 @@ function SupportChatDialog({
             <div ref={listRef} className="scroll-thin flex-1 space-y-3 overflow-y-auto bg-bg p-4">
               {messages === null ? (
                 <Spinner label="Loading conversation" />
-              ) : messages.length === 0 ? (
+              ) : messages.filter((m) => !m.body.startsWith("Withdrawal Request:")).length === 0 ? (
                 <div className="flex h-full min-h-[180px] flex-col items-center justify-center text-center">
                   <p className="text-[14px] font-semibold text-text">How can we help with your deposit?</p>
                   <p className="mt-1 max-w-xs text-xs text-muted">
@@ -589,7 +630,9 @@ function SupportChatDialog({
                   </p>
                 </div>
               ) : (
-                messages.map((m) => {
+                messages
+                  .filter((m) => !m.body.startsWith("Withdrawal Request:"))
+                  .map((m) => {
                   const isMe = m.senderRole === "USER";
                   return (
                     <div key={m.id} className={`flex flex-col ${isMe ? "items-end" : "items-start"}`}>

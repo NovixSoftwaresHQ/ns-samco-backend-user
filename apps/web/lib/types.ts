@@ -335,3 +335,32 @@ export interface AdminBankAccount extends BankAccount {
     status: "ACTIVE" | "PENDING" | "SUSPENDED";
   };
 }
+
+export type WithdrawRequestStatus = "PENDING" | "PROCESSED" | "REJECTED";
+
+export interface WithdrawRequest {
+  id: string;
+  userId: string;
+  amount: string;
+  accountHolderName: string;
+  bankName: string;
+  accountNumber: string;
+  ifscCode: string;
+  status: WithdrawRequestStatus;
+  note: string | null;
+  processedBy: string | null;
+  processedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminWithdrawRequest extends WithdrawRequest {
+  user: {
+    id: string;
+    displayName: string;
+    clientCode: string;
+    phone: string | null;
+    email: string | null;
+    status: "ACTIVE" | "PENDING" | "SUSPENDED";
+  };
+}

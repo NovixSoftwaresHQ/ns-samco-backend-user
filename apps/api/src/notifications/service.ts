@@ -23,7 +23,9 @@ export interface NotificationInput {
     | "BANK_VERIFICATION"
     | "BANK_VERIFIED"
     | "BANK_REJECTED"
-    | "WITHDRAW_REQUEST";
+    | "WITHDRAW_REQUEST"
+    | "WITHDRAW_PROCESSED"
+    | "WITHDRAW_REJECTED";
   title: string;
   body: string;
   linkPath?: string;
