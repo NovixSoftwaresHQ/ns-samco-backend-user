@@ -362,24 +362,24 @@ function SupportChatDialog({
             {bankAccount?.status === "VERIFIED" && !editingBank ? (
               <div className="space-y-4">
                 {/* Green Verified Card */}
-                <div className="rounded-[18px] border border-emerald-500/45 bg-emerald-500/12 p-4">
+                <div className="rounded-[18px] border border-up/45 bg-up/12 p-4">
                   <div className="flex items-start gap-3">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-up text-white">
                       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6">
                         <path d="M20 6L9 17l-5-5" />
                       </svg>
                     </div>
                     <div>
-                      <p className="text-[14px] font-bold text-emerald-700 dark:text-emerald-300">
+                      <p className="text-[14px] font-bold text-up">
                         Account Verified for Withdrawals
                       </p>
-                      <p className="mt-0.5 text-[12px] text-emerald-800/85 dark:text-emerald-200/85">
+                      <p className="mt-0.5 text-[12px] font-medium text-text">
                         This bank account is now verified and can be used for withdrawals.
                       </p>
                     </div>
                   </div>
 
-                  <div className="mt-3.5 grid grid-cols-2 gap-2.5 rounded-xl border border-emerald-500/25 bg-panel/80 p-3 text-[12px]">
+                  <div className="mt-3.5 grid grid-cols-2 gap-2.5 rounded-xl border border-up/30 bg-panel p-3 text-[12px]">
                     <div>
                       <p className="text-[11px] text-muted">Account Holder</p>
                       <p className="font-semibold text-text">{bankAccount.accountHolderName}</p>
@@ -418,7 +418,7 @@ function SupportChatDialog({
                   </label>
                   {bankErr && <p className="text-xs font-medium text-sell">{bankErr}</p>}
                   {withdrawSuccess && (
-                    <p className="rounded-xl bg-emerald-500/12 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                    <p className="rounded-xl border border-up/35 bg-up/12 px-3 py-2 text-xs font-semibold text-up">
                       {withdrawSuccess}
                     </p>
                   )}
