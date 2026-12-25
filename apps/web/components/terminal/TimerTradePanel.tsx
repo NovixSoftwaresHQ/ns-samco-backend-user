@@ -17,7 +17,7 @@ const DURATIONS = [
   { sec: 900, label: "15m" },
 ] as const;
 
-const STAKES = ["100", "500", "1000", "5000"] as const;
+const PERCENT_PRESETS = ["10", "25", "50", "75", "100"] as const;
 
 export function useNowTick(enabled: boolean): number {
   const [now, setNow] = useState(() => Date.now());
@@ -103,7 +103,7 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
   const { openChat } = useSupportChat();
   const quote = useQuote(instrument.id);
   const [durationSec, setDurationSec] = useState<number>(60);
-  const [stake, setStake] = useState<string>("500");
+  const [betPercent, setBetPercent] = useState<string>("10");
   const [busySide, setBusySide] = useState<"BUY" | "SELL" | null>(null);
 
   const symbolTimers = useMemo(
@@ -114,12 +114,23 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
   const recentSettled = useMemo(() => symbolTimers.filter((t) => t.status !== "ACTIVE").slice(0, 3), [symbolTimers]);
   const nowMs = useNowTick(activeTimers.length > 0);
 
-  const stakeNum = Number(stake);
-  const potentialProfit = Number.isFinite(stakeNum) && stakeNum > 0 ? stakeNum * 0.85 : 0;
+  const availableMargin = Math.max(0, Number(account.funds?.availableMargin ?? 0));
+  const rawPct = Number(betPercent);
+  const pctNum = Number.isFinite(rawPct) ? Math.min(100, Math.max(0, rawPct)) : 0;
+  const stakeNum = Math.round(((availableMargin * pctNum) / 100) * 100) / 100;
+  const potentialProfit = stakeNum;
 
   async function submit(side: "BUY" | "SELL") {
-    if (!Number.isFinite(stakeNum) || stakeNum < 100) {
-      toast({ tone: "error", title: "Minimum stake ₹100", body: "Enter at least ₹100.00 to place a timer trade." });
+    if (availableMargin < 1) {
+      toast({ tone: "error", title: "Deposit funds to trade", body: "Your available balance is ₹0.00. Deposit funds first." });
+      return;
+    }
+    if (!Number.isFinite(rawPct) || pctNum <= 0 || pctNum > 100) {
+      toast({ tone: "error", title: "Invalid percentage", body: "Select between 1% and 100% of your balance." });
+      return;
+    }
+    if (stakeNum < 1) {
+      toast({ tone: "error", title: "Minimum stake ₹1.00", body: `${pctNum}% of your balance is below ₹1.00. Increase the percentage.` });
       return;
     }
     setBusySide(side);
@@ -130,6 +141,7 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
           instrumentId: instrument.id,
           side,
           durationSec,
+          stakePercent: pctNum,
           stake: stakeNum.toFixed(2),
         },
       });
@@ -137,7 +149,7 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
       toast({
         tone: "info",
         title: `${instrument.symbol} timer started (${durationSec >= 60 ? `${durationSec / 60}m` : `${durationSec}s`})`,
-        body: `${side === "BUY" ? "Buy · Up" : "Sell · Down"} · ₹${fmt(r.timedTrade.stake, 2)} @ ₹${fmt(r.timedTrade.entryPrice, instrument.displayDecimals)}`,
+        body: `${side === "BUY" ? "Buy · Up" : "Sell · Down"} · ${pctNum}% (₹${fmt(r.timedTrade.stake, 2)}) @ ₹${fmt(r.timedTrade.entryPrice, instrument.displayDecimals)}`,
       });
     } catch (err) {
       toast({ tone: "error", title: "Could not start timer trade", body: errorMessage(err) });
@@ -152,7 +164,7 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
         <div>
           <h2 className="text-[14px] font-semibold text-text">Timer Trade · {instrument.symbol}</h2>
           <p className="text-[11px] text-muted">
-            Enter any amount &amp; pick duration. Win pays <strong className="num text-up">+85%</strong> profit automatically at expiry.
+            Select the <strong className="text-text">% of balance</strong> to bet &amp; pick duration. Win or lose that exact % on the trade.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -200,38 +212,59 @@ export function TimerTradePanel({ instrument }: { instrument: Instrument }) {
           </div>
         </div>
 
-        {/* Stake Coins Selector */}
+        {/* Bet Percentage Selector */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px]">
-            <span className="font-medium text-muted">Stake (Coins)</span>
-            <span className="num font-semibold text-up">
-              Est. Profit +₹{fmt(potentialProfit, 2)} (Return ₹{fmt((Number.isFinite(stakeNum) && stakeNum > 0 ? stakeNum : 0) + potentialProfit, 2)})
+          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="font-medium text-muted">
+              Bet Size (<strong className="num text-text">{pctNum}%</strong> = <strong className="num text-text">₹{fmt(stakeNum, 2)}</strong>)
+            </span>
+            <span className="num font-semibold">
+              <span className="text-up">Win +₹{fmt(potentialProfit, 2)} (+{pctNum}%)</span>
+              <span className="mx-1.5 text-muted">·</span>
+              <span className="text-down">Lose -₹{fmt(stakeNum, 2)} (-{pctNum}%)</span>
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {STAKES.map((preset) => (
+            {PERCENT_PRESETS.map((preset) => (
               <button
                 key={preset}
                 type="button"
-                onClick={() => setStake(preset)}
+                onClick={() => setBetPercent(preset)}
                 className={`num rounded-full px-2.5 py-1.5 text-xs font-semibold transition ${
-                  stake === preset ? "bg-cta-buy text-white shadow-xs" : "bg-pill-idle text-pill-idle-text hover:text-text"
+                  betPercent === preset ? "bg-cta-buy text-white shadow-xs" : "bg-pill-idle text-pill-idle-text hover:text-text"
                 }`}
               >
-                ₹{Number(preset).toLocaleString("en-IN")}
+                {preset}%
               </button>
             ))}
-            <input
-              type="number"
-              min={100}
-              step="any"
-              value={stake}
-              onChange={(e) => setStake(e.target.value)}
-              placeholder="Min ₹100"
-              aria-label="Custom stake amount"
-              className="num h-8 w-28 rounded-full border border-line bg-pill-idle px-3 text-xs font-semibold text-text outline-none transition focus:border-brand-2 focus:bg-panel"
-            />
+            <div className="relative inline-flex items-center">
+              <input
+                type="text"
+                inputMode="decimal"
+                value={betPercent}
+                onChange={(e) => {
+                  const cleaned = e.target.value.replace(/[^\d.]/g, "");
+                  const parts = cleaned.split(".");
+                  const normalized = parts.length > 2 ? `${parts[0]}.${parts.slice(1).join("")}` : cleaned;
+                  if (normalized === "" || Number(normalized) <= 100) setBetPercent(normalized);
+                }}
+                placeholder="1-100"
+                aria-label="Custom bet percentage"
+                className="num h-8 w-24 rounded-full border border-line bg-pill-idle pr-6 pl-3 text-xs font-semibold text-text outline-none transition focus:border-brand-2 focus:bg-panel"
+              />
+              <span className="pointer-events-none absolute right-2.5 text-xs font-semibold text-muted">%</span>
+            </div>
           </div>
+          <input
+            type="range"
+            min={1}
+            max={100}
+            step={1}
+            value={Math.max(1, Math.min(100, Math.round(pctNum || 1)))}
+            onChange={(e) => setBetPercent(e.target.value)}
+            aria-label="Bet percentage slider"
+            className="mt-2 h-1.5 w-full cursor-pointer accent-brand-2"
+          />
         </div>
       </div>
 

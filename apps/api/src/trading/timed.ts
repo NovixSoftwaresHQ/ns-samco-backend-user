@@ -13,12 +13,18 @@ import { createNotification, type NotificationDto } from "../notifications/servi
 import { computeFunds, marginBps } from "./math.ts";
 
 export const TIMED_DURATIONS = [30, 60, 180, 300, 900] as const;
-export const DEFAULT_PAYOUT_BPS = 8500; // +85% net profit on winning timed trades
+export const DEFAULT_PAYOUT_BPS = 10000; // +100% net profit (win or lose exact selected % stake)
 
 const stakeSchema = z
   .string()
   .trim()
   .regex(/^\d{1,9}(\.\d{1,2})?$/, "Enter a valid coin stake amount");
+
+const stakePercentSchema = z.coerce
+  .number()
+  .finite()
+  .min(0.01, "Select at least 0.01%")
+  .max(100, "Cannot bet more than 100%");
 
 export const createTimedTradeSchema = z
   .object({
@@ -27,9 +33,13 @@ export const createTimedTradeSchema = z
     durationSec: z.number().int().refine((v) => (TIMED_DURATIONS as readonly number[]).includes(v), {
       message: "Choose 30s, 1m, 3m, 5m or 15m timer",
     }),
-    stake: stakeSchema,
+    stake: stakeSchema.optional(),
+    stakePercent: stakePercentSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.stake !== undefined || v.stakePercent !== undefined, {
+    message: "Provide a bet percentage or stake amount",
+  });
 
 export type TimedTradeRow = Awaited<ReturnType<Tx["timedTrade"]["findUniqueOrThrow"]>>;
 
@@ -126,8 +136,10 @@ export class TimedTradeService {
     const q = this.engine.getQuote(inst.id);
     if (!q) throw invalidOrder("No live quote available");
 
-    const stake = money(dec(input.stake));
-    if (stake.lt(100)) throw invalidOrder("Minimum timer trade stake is ₹100.00");
+    const requestedStake = input.stake !== undefined ? money(dec(input.stake)) : null;
+    if (requestedStake && requestedStake.lt(1)) {
+      throw invalidOrder("Minimum timer trade stake is ₹1.00");
+    }
 
     const dto = await withTx(async (tx) => {
       await lockUser(tx, userId);
@@ -162,6 +174,15 @@ export class TimedTradeService {
           };
         }),
       });
+
+      const stake =
+        input.stakePercent !== undefined
+          ? money(funds.availableMargin.times(dec(input.stakePercent)).div(100))
+          : requestedStake!;
+
+      if (stake.lt(1)) {
+        throw invalidOrder("Minimum timer trade stake is ₹1.00");
+      }
 
       if (funds.availableMargin.lt(stake)) {
         throw invalidOrder(
