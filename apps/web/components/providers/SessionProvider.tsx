@@ -20,6 +20,22 @@ export function useSession(): SessionValue {
   return v;
 }
 
+const handoffExchanges = new Map<string, Promise<{ user: User; socketToken?: string }>>();
+let pendingHandoffPromise: Promise<{ user: User; socketToken?: string }> | null = null;
+
+function exchangeHandoffOnce(token: string) {
+  let promise = handoffExchanges.get(token);
+  if (!promise) {
+    promise = api<{ user: User; socketToken?: string }>("/auth/exchange-handoff", {
+      method: "POST",
+      body: { token },
+    });
+    handoffExchanges.set(token, promise);
+  }
+  pendingHandoffPromise = promise;
+  return promise;
+}
+
 /** Loads the signed-in user (or exchanges a landing-page handoff token) and keeps each role inside its own dashboard. */
 export function SessionProvider({ role, children }: { role: Role; children: ReactNode }) {
   const router = useRouter();
@@ -32,6 +48,10 @@ export function SessionProvider({ role, children }: { role: Role; children: Reac
     const params = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const handoff = params?.get("handoff");
 
+    const loadAuth = handoff
+      ? exchangeHandoffOnce(handoff)
+      : pendingHandoffPromise ?? api<{ user: User; socketToken?: string }>("/auth/me");
+
     if (handoff && typeof window !== "undefined") {
       params!.delete("handoff");
       const cleanQuery = params!.toString();
@@ -39,13 +59,10 @@ export function SessionProvider({ role, children }: { role: Role; children: Reac
       window.history.replaceState(null, "", nextUrl);
     }
 
-    const loadAuth = handoff
-      ? api<{ user: User; socketToken?: string }>("/auth/exchange-handoff", { method: "POST", body: { token: handoff } })
-      : api<{ user: User; socketToken?: string }>("/auth/me");
-
     loadAuth
       .then(({ user, socketToken }) => {
         if (cancelled) return;
+        pendingHandoffPromise = null;
         setInitialSocketToken(socketToken);
         if (user.role !== role) {
           router.replace(user.role === "ADMIN" ? "/admin" : "/dashboard");
